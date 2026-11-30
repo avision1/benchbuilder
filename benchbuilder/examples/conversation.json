@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "name": "Multi-round conversation",
+  "type": "conversation",
+  "cases": [
+    {
+      "id": "memory",
+      "category": "context",
+      "turns": [
+        {
+          "prompt": "Remember that my sample project is called Cedar. Reply understood.",
+          "evaluate": {
+            "method": "exact",
+            "expected": "understood"
+          }
+        },
+        {
+          "prompt": "What is the sample project called?",
+          "evaluate": {
+            "method": "exact",
+            "expected": "Cedar"
+          }
+        }
+      ]
+    },
+    {
+      "id": "adaptive",
+      "category": "context",
+      "turns": [
+        {
+          "prompt": "Name a planet in the solar system."
+        },
+        {
+          "follow_up": "Ask the model for one educational fact about the planet it named.",
+          "evaluate": {
+            "method": "judge",
+            "rubric": "Award full credit for one correct fact about the same planet."
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f6f7fa">
+  <title>BenchBuilder</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="top-inner">
+      <a class="brand" href="/" aria-label="BenchBuilder home"><span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span>BenchBuilder</a>
+      <nav aria-label="Workspace"><button type="button" id="builder-tab" class="nav-active">Builder</button><button type="button" id="results-tab">Results</button></nav>
+      <div class="local"><span></span>Local workspace</div>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="hero">
+      <div><h1>Benchmark builder</h1><p>Design evaluations and compare how your models perform.</p></div>
+      <div class="actions"><button id="import" class="btn" type="button">Import JSON or CSV</button><button id="export" class="btn" type="button">Export benchmark</button><input type="file" id="upload" accept="application/json,text/csv,.json,.csv" hidden></div>
+    </section>
+    <section id="builder">
+      <section class="type-section" aria-labelledby="type-title">
+        <h2 id="type-title">Benchmark type</h2>
+        <div id="types" class="types"></div>
+      </section>
+      <div class="work-grid">
+        <div class="main-stack">
+          <section class="panel">
+            <div class="panel-head"><div><h2>Benchmark definition</h2><p>Set the benchmark name and add the cases you want to evaluate.</p></div><button class="btn btn-small" id="edit-json" type="button">Edit JSON</button></div>
+            <div class="definition">
+              <label>Benchmark name<input id="name" maxlength="160" required></label>
+              <label>Description <span class="optional">(optional)</span><input id="description" maxlength="20000" placeholder="What does this benchmark measure?"></label>
+              <label class="wide">System prompt <span class="optional">(optional)</span><textarea id="system" rows="2" placeholder="Instructions shared by all cases"></textarea></label>
+            </div>
+            <div class="cases-head"><div><h3>Test cases <span id="case-count" class="count"></span></h3></div><button class="btn btn-small" id="add-case" type="button">+ Add case</button></div>
+            <div id="cases"></div>
+          </section>
+          <section class="panel">
+            <div class="panel-head"><div><h2>Score formulas</h2><p>Combine report metrics with arithmetic and conditions.</p></div><button class="btn btn-small" id="add-score" type="button">+ Add formula</button></div>
+            <div class="formulas" id="formulas"></div>
+            <details class="metrics-help"><summary>Formula syntax and available metrics</summary><p>Use Python-style arithmetic, <code>a if condition else b</code>, and <code>metric("category", "accuracy")</code>.</p><p id="metric-list"></p></details>
+          </section>
+        </div>
+        <aside class="panel side" aria-labelledby="run-title">
+          <div class="panel-head"><div><h2 id="run-title">Run configuration</h2><p>Configure the models and trial settings.</p></div></div>
+          <div class="side-body">
+            <div class="model-heading"><h3>Target models</h3><button type="button" class="text-button" id="add-model">+ Add model</button></div>
+            <div id="models"></div>
+            <div id="auxiliary"></div>
+            <div class="run-options">
+              <label>Repeats<input id="repeats" type="number" min="1" max="10" value="1" required></label>
+              <label>Concurrency<input id="concurrency" type="number" min="1" max="16" value="4" required></label>
+            </div>
+            <label class="checkbox"><input id="transcripts" type="checkbox" checked> Include transcripts in report</label>
+            <div class="run-actions"><button class="btn btn-primary" id="run" type="button">Run benchmark <span aria-hidden="true">→</span></button><button class="btn" id="validate" type="button">Validate</button></div>
+            <button type="button" class="text-button demo" id="demo">Load offline demo</button>
+          </div>
+        </aside>
+      </div>
+    </section>
+    <section id="results" hidden>
+      <div class="panel progress-panel" id="progress-panel" hidden>
+        <div class="panel-head"><div><h2 id="run-status">Running benchmark</h2><p id="progress-label"></p></div><button class="btn" id="cancel" type="button">Cancel run</button></div>
+        <progress id="progress" value="0" max="1"></progress>
+      </div>
+      <div id="report"><div class="panel empty"><h2>No results yet</h2><p>Run a benchmark to see model scores, case results, and transcripts.</p></div></div>
+    </section>
+    <p id="notice" role="status" hidden></p>
+  </main>
+  <dialog id="editor">
+    <form id="editor-form">
+      <div class="dialog-head"><h2 id="editor-title"></h2><button class="icon-btn" type="button" data-close-editor aria-label="Close editor">×</button></div>
+      <p id="editor-help"></p>
+      <div id="editor-fields"></div>
+      <p id="editor-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button class="btn" type="button" data-close-editor>Cancel</button><button type="submit" id="editor-save" class="btn btn-primary">Save changes</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

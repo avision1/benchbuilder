@@ -1,0 +1,82 @@
+"""Built-in authoring templates and report exports."""
+
+import csv
+import io
+from importlib.resources import files
+
+from .schema import KINDS, strict_json
+
+
+def template(kind):
+    if kind not in KINDS:
+        raise KeyError(kind)
+    return strict_json(files("benchbuilder").joinpath("examples", kind + ".json").read_bytes())
+
+
+def demo():
+    return strict_json(files("benchbuilder").joinpath("examples", "demo.json").read_bytes())
+
+
+def csv_report(report):
+    columns = ["model", "case_id", "category", "repetition", "status", "score", "weight", "error"]
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
+    writer.writeheader()
+    for model in report["models"]:
+        for row in model["cases"]:
+            record = {key: row.get(key) for key in columns}
+            record["model"] = model["id"]
+            for key, value in record.items():
+                if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+                    record[key] = "'" + value
+            writer.writerow(record)
+    return output.getvalue()
+
+
+def questions_from_csv(source, name, categorized=False):
+    """Import independent questions from a spreadsheet CSV."""
+    from .schema import ValidationError, compile_benchmark
+
+    reader = csv.DictReader(io.StringIO(source.removeprefix("\ufeff"), newline=""), strict=True)
+    required = {"prompt", "expected"}
+    allowed = required | {"id", "category", "method", "choices", "tolerance", "weight"}
+    cases = []
+    try:
+        headers = reader.fieldnames or []
+        if len(headers) != len(set(headers)) or not required.issubset(headers) or set(headers) - allowed:
+            raise ValidationError("CSV requires prompt and expected headers, with optional id, category, method, choices, tolerance, and weight")
+        for row in reader:
+            if None in row or None in row.values():
+                raise ValidationError(f"CSV line {reader.line_num}: column count differs from the header")
+            if len(cases) >= 500:
+                raise ValidationError("CSV supports a maximum of 500 cases")
+            method = row.get("method", "").strip() or "exact"
+            expected = row["expected"]
+            if method not in ("exact", "choice", "contains", "excludes", "numeric", "json", "manual", "judge"):
+                raise ValidationError(f"CSV line {reader.line_num}: unsupported evaluation method")
+            if method in ("numeric", "json"):
+                expected = strict_json(expected)
+            if method in ("manual", "judge"):
+                rule = {"method": method, "rubric": expected}
+            else:
+                rule = {"method": method, "expected": expected}
+            if row.get("tolerance", "").strip():
+                rule["tolerance"] = strict_json(row["tolerance"])
+            turn = {"prompt": row["prompt"], "evaluate": rule}
+            if row.get("choices", "").strip():
+                turn["choices"] = strict_json(row["choices"])
+            case = {"id": row.get("id", "").strip() or f"case-{len(cases) + 1}", "turns": [turn]}
+            if row.get("category", "").strip():
+                case["category"] = row["category"].strip()
+            if row.get("weight", "").strip():
+                case["weight"] = strict_json(row["weight"])
+            cases.append(case)
+    except csv.Error as exc:
+        raise ValidationError(f"CSV line {reader.line_num}: {exc}") from None
+    except ValueError as exc:
+        if isinstance(exc, ValidationError):
+            raise
+        raise ValidationError(f"CSV line {reader.line_num}: {exc}") from None
+    result = {"version": 1, "name": name, "type": "categorized" if categorized else "questions", "cases": cases}
+    compile_benchmark(result)
+    return result

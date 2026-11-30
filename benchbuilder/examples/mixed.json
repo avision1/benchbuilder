@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "name": "Model readiness",
+  "type": "mixed",
+  "cases": [
+    {
+      "kind": "questions",
+      "id": "addition",
+      "category": "reasoning",
+      "turns": [
+        {
+          "prompt": "What is 17 + 25? Reply with just the number.",
+          "evaluate": {
+            "method": "numeric",
+            "expected": 42
+          }
+        }
+      ]
+    },
+    {
+      "kind": "questions",
+      "id": "prime",
+      "category": "reasoning",
+      "turns": [
+        {
+          "prompt": "Which of these is a prime number?",
+          "evaluate": {
+            "method": "choice",
+            "expected": "B"
+          },
+          "choices": {
+            "A": "21",
+            "B": "23",
+            "C": "27"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "conversation",
+      "id": "memory",
+      "category": "context",
+      "turns": [
+        {
+          "prompt": "Remember that my sample project is called Cedar. Reply understood.",
+          "evaluate": {
+            "method": "exact",
+            "expected": "understood"
+          }
+        },
+        {
+          "prompt": "What is the sample project called?",
+          "evaluate": {
+            "method": "exact",
+            "expected": "Cedar"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "task",
+      "id": "packing-list",
+      "category": "structured-output",
+      "turns": [
+        {
+          "prompt": "Create a JSON packing list for a rainy short trip. Use keys weather and items. Use exactly umbrella and jacket in that order."
+        }
+      ],
+      "checks": [
+        {
+          "name": "JSON structure and contents",
+          "target": "final",
+          "evaluate": {
+            "method": "json",
+            "expected": {
+              "weather": "rainy",
+              "items": [
+                "umbrella",
+                "jacket"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Includes weather gear",
+          "target": "final",
+          "evaluate": {
+            "method": "contains",
+            "expected": [
+              "umbrella",
+              "jacket"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "description": "Compare numeric accuracy, multiple choice, conversation memory, and structured task output.",
+  "scores": {
+    "readiness": "100 * (0.7 * weighted_score + 0.3 * metric(\"context\", \"accuracy\")) if coverage >= 0.75 else 0"
+  }
+}

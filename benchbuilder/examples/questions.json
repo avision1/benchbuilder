@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "name": "Question list",
+  "type": "questions",
+  "cases": [
+    {
+      "id": "addition",
+      "category": "reasoning",
+      "turns": [
+        {
+          "prompt": "What is 17 + 25? Reply with just the number.",
+          "evaluate": {
+            "method": "numeric",
+            "expected": 42
+          }
+        }
+      ]
+    },
+    {
+      "id": "prime",
+      "category": "reasoning",
+      "turns": [
+        {
+          "prompt": "Which of these is a prime number?",
+          "evaluate": {
+            "method": "choice",
+            "expected": "B"
+          },
+          "choices": {
+            "A": "21",
+            "B": "23",
+            "C": "27"
+          }
+        }
+      ]
+    },
+    {
+      "id": "explain",
+      "category": "writing",
+      "turns": [
+        {
+          "prompt": "Explain why the sky appears blue in two sentences.",
+          "evaluate": {
+            "method": "manual",
+            "rubric": "Award full credit if the answer describes scattering and connects shorter wavelengths to the blue sky."
+          }
+        }
+      ]
+    }
+  ]
+}
