@@ -74,3 +74,11 @@ python -m unittest discover -s tests -v
 ```
 
 BenchBuilder uses the Python standard library at runtime and builds as a Python package. [MIT license](LICENSE).
+
+To run the end-to-end browser check with a local model fixture:
+
+```bash
+python -m pip install playwright==1.65.2
+python -m playwright install chromium
+python -m unittest discover -s tests -p browser_smoke.py -v
+```

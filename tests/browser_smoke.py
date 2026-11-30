@@ -1,0 +1,207 @@
+"""Exercise the browser and real loopback HTTP with a local model fixture."""
+
+import json
+import os
+import threading
+import time
+import unittest
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from playwright.sync_api import expect, sync_playwright
+
+from benchbuilder.server import create_server
+
+
+slow_started = threading.Event()
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        assert self.path == "/v1/chat/completions"
+        assert self.headers["Authorization"] == "Bearer local-test-key"
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        messages = body["messages"]
+        prompt = messages[-1]["content"]
+        if body["model"] == "judge":
+            assert len(json.loads(prompt)["transcript"]) == 2
+            answer = '{"score":0.9,"reason":"Matches the objective."}'
+        elif body["model"] == "follow":
+            assert json.loads(prompt)["transcript"][0]["answer"] == "Mars"
+            answer = "What color is Mars?"
+        elif prompt == "What color is Mars?":
+            assert messages[-2] == {"role": "assistant", "content": "Mars"}
+            answer = "Red."
+        elif prompt == "Planet?":
+            answer = "Mars"
+        elif prompt == "Slow?":
+            slow_started.set()
+            time.sleep(0.55)
+            answer = "Done"
+        else:
+            answer = {"What is 2 + 2?": "4", "Explain 2 + 2.": "Two pairs make four.", "What is 3 + 2?": "5"}[prompt]
+        data = json.dumps({"choices": [{"message": {"content": answer}, "finish_reason": "stop"}],
+                           "usage": {"prompt_tokens": 7, "completion_tokens": 3}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+@contextmanager
+def serving(server):
+    with server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def button(page, label):
+    return page.get_by_role("button", name=label, exact=True)
+
+
+def connect(model_url, provider):
+    return {"id": provider, "provider": "openai-compatible", "base_url": model_url + "/v1",
+            "model": provider, "api_key": "local-test-key", "retries": 0}
+
+
+def job_report(request, base, payload):
+    response = request.post(base + "/v1/runs", data=payload)
+    assert response.status == 202, response.text()
+    url = base + "/v1/runs/" + response.json()["id"]
+    for _ in range(160):
+        state = request.get(url).json()
+        if state["status"] == "failed":
+            raise AssertionError(state)
+        if state["status"] in ("completed", "cancelled"):
+            return request.get(url + "/report").json()
+        time.sleep(0.025)
+    raise AssertionError("Run did not finish")
+
+
+
+class BrowserSmoke(unittest.TestCase):
+    def test_builder_and_live_http(self):
+        with (
+            serving(ThreadingHTTPServer(("127.0.0.1", 0), Fixture)) as model_url,
+            serving(create_server(0)) as base,
+            sync_playwright() as p,
+        ):
+            browser = p.chromium.launch(executable_path=os.environ.get("CHROME_BIN"))
+            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            page.set_default_timeout(8000)
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("dialog", lambda dialog: dialog.accept())
+            page.goto(base)
+            expect(page.get_by_role("heading", name="Benchmark builder")).to_be_visible()
+            expect(page.locator(".type-tile")).to_have_count(5)
+            button(page, "Load offline demo").click()
+            button(page, "Run benchmark").click()
+            expect(page.get_by_role("heading", name="Model comparison")).to_be_visible()
+            expect(page.get_by_text("43.75", exact=True)).to_be_visible()
+            with page.expect_download() as download:
+                page.get_by_role("link", name="Download JSON").click()
+            report = json.loads(download.value.path().read_bytes())
+            assert report["models"][0]["metrics"]["accuracy"] == 1
+            with page.expect_download() as download:
+                page.get_by_role("link", name="Download CSV").click()
+            assert "candidate,addition" in download.value.path().read_text()
+
+            button(page, "Builder").click()
+            button(page, "Question list Independent prompts").click()
+            page.locator("#upload").set_input_files({
+                "name": "Arithmetic.csv", "mimeType": "text/csv",
+                "buffer": b"prompt,expected,method,category\nWhat is 2 + 2?,4,numeric,arithmetic\nExplain 2 + 2.,Explain why two pairs make four.,manual,explanation\n",
+            })
+            expect(page.get_by_label("Benchmark name")).to_have_value("Arithmetic")
+            button(page, "+ Add case").click()
+            editor = page.locator("#editor")
+            expect(editor).to_be_visible()
+            editor.get_by_label("Prompt", exact=True).fill("What is 3 + 2?")
+            editor.get_by_label("Evaluation method").select_option("numeric")
+            editor.get_by_label("Expected number").fill("5")
+            button(page, "Save changes").click()
+            expect(editor).not_to_be_visible()
+            expect(page.locator("#case-count")).to_have_text("3")
+            button(page, "+ Add formula").click()
+            page.locator(".formula").get_by_label("Name").fill("coverage_score")
+            page.locator(".formula").get_by_label("Expression").fill("100 * weighted_score if coverage == 1 else 0")
+            with page.expect_download() as download:
+                button(page, "Export benchmark").click()
+            definition = json.loads(download.value.path().read_bytes())
+            assert definition["cases"][2]["turns"][0]["evaluate"]["expected"] == 5
+            assert "coverage_score" in definition["scores"]
+            page.locator("#upload").set_input_files({
+                "name": "Arithmetic.json",
+                "mimeType": "application/json",
+                "buffer": json.dumps({**definition, "name": "Imported arithmetic"}).encode(),
+            })
+            expect(page.get_by_label("Benchmark name")).to_have_value("Imported arithmetic")
+
+            button(page, "Remove model reference").click()
+            button(page, "Remove model candidate").click()
+            button(page, "+ Add model").click()
+            editor.get_by_label("Model alias").fill("local-fixture")
+            editor.get_by_label("Provider", exact=True).select_option("openai-compatible")
+            editor.get_by_label("Provider model name").fill("target")
+            editor.get_by_label("API base URL").fill(model_url + "/v1")
+            editor.get_by_label("API key", exact=True).fill("local-test-key")
+            button(page, "Save changes").click()
+            expect(editor).not_to_be_visible()
+            button(page, "Run benchmark").click()
+            expect(page.get_by_role("heading", name="local-fixture case results")).to_be_visible()
+            page.get_by_text("case-2 · explanation · Trial 1 ·", exact=False).click()
+            page.get_by_label("Manual score").fill("1")
+            button(page, "Save rating").click()
+            expect(page.get_by_text("Rating saved and scores recalculated.")).to_be_visible()
+            expect(page.get_by_text("100.00", exact=True)).to_be_visible()
+            with page.expect_download() as download:
+                page.get_by_role("link", name="Download JSON").click()
+            report_text = download.value.path().read_text()
+            assert "local-test-key" not in report_text
+            assert json.loads(report_text)["models"][0]["metrics"]["usage"]["target"]["input_tokens"] == 21
+
+            request = page.request
+            payload = {"benchmark": {
+                "version": 1, "name": "Live conversation", "type": "conversation",
+                "cases": [{"id": "planet", "turns": [
+                    {"prompt": "Planet?"}, {"follow_up": "Ask about the planet's appearance.",
+                                            "evaluate": {"method": "judge", "rubric": "Correctly describes the planet."}},
+                ]}],
+            }, "models": [connect(model_url, "target")], "follow_up_model": connect(model_url, "follow"), "judge": connect(model_url, "judge")}
+            report = job_report(request, base, payload)
+            row = report["models"][0]["cases"][0]
+            assert row["score"] == 0.9 and row["transcript"][1]["source"] == "generated"
+            assert [call["role"] for call in row["calls"]] == ["target", "follow_up", "target", "judge"]
+
+            payload = {"benchmark": {"version": 1, "name": "Cancel", "type": "questions",
+                                     "cases": [{"id": "slow", "turns": [{"prompt": "Slow?", "evaluate": {"method": "exact", "expected": "Done"}}]}]},
+                       "models": [connect(model_url, "target")], "options": {"repetitions": 4, "concurrency": 1}}
+            response = request.post(base + "/v1/runs", data=payload)
+            assert response.status == 202, response.text()
+            assert slow_started.wait(3)
+            url = base + "/v1/runs/" + response.json()["id"]
+            assert request.delete(url).status == 202
+            for _ in range(120):
+                if request.get(url).json()["status"] == "cancelled":
+                    break
+                time.sleep(0.025)
+            report = request.get(url + "/report").json()
+            assert report["models"][0]["metrics"]["cancelled"] == 3, report
+
+            page.set_viewport_size({"width": 390, "height": 844})
+            button(page, "Builder").click()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            button(page, "Results").click()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert not errors, errors
+            browser.close()

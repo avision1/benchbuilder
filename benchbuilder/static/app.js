@@ -16,6 +16,7 @@ let formulas = [];
 let jobId;
 let active = false;
 let noticeTimer;
+let fieldCount = 0;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -56,8 +57,11 @@ function select(options, value, onChange) {
 }
 
 function field(label, control, className) {
-  const node = element("label", label, className);
-  node.append(control);
+  const node = element("label", undefined, className);
+  const caption = element("span", label);
+  caption.id = `field-label-${++fieldCount}`;
+  control.setAttribute("aria-labelledby", caption.id);
+  node.append(caption, control);
   return node;
 }
 
