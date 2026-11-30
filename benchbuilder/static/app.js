@@ -8,7 +8,12 @@ const types = {
   task: ["✓", "Task completion", "Check deliverables and criteria"],
   mixed: ["◈", "Mixed suite", "Combine case types"],
 };
-const methods = ["exact", "choice", "contains", "excludes", "numeric", "json", "judge", "manual", "all"];
+const methods = [
+  ["exact", "Exact answer"], ["choice", "Multiple choice"], ["contains", "Contains text"],
+  ["excludes", "Excludes text"], ["numeric", "Numeric tolerance"], ["json", "JSON match"],
+  ["judge", "Model judge"], ["manual", "Human review"], ["all", "Combined rules"],
+];
+const choiceLabels = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 let benchmark;
 let models = [];
 let auxiliary = {};
@@ -37,6 +42,7 @@ function input(value, onInput, options = {}) {
   const field = element(options.rows ? "textarea" : "input");
   if (options.rows) field.rows = options.rows;
   else field.type = options.type || "text";
+  if (options.type === "number") field.step = "any";
   if (options.placeholder) field.placeholder = options.placeholder;
   if (options.type === "password") field.autocomplete = "off";
   field.value = value ?? "";
@@ -170,6 +176,43 @@ function jsonControl(label, value, update, rows = 4) {
   return node;
 }
 
+function appendRuleFields(section, owner, choices, readers) {
+  const rule = owner.evaluate;
+  const method = rule.method;
+  if (method === "choice") {
+    const options = Object.keys(choices || {}).sort().map((label) => [label, label]);
+    section.append(field("Correct choice", select([["", "Choose a label"], ...options],
+      options.some(([label]) => label === rule.expected) ? rule.expected : "",
+      (label) => { rule.expected = label; })));
+  } else if (["exact", "contains", "excludes"].includes(method) && typeof rule.expected === "string") {
+    section.append(field("Expected answer", input(rule.expected, (value) => { rule.expected = value; })));
+  } else if (method === "numeric") {
+    section.append(field("Expected number", input(rule.expected, (value) => {
+      rule.expected = value === "" ? null : Number(value);
+    }, { type: "number" })));
+    section.append(field("Absolute tolerance", input(rule.tolerance ?? 0, (value) => {
+      if (value === "") delete rule.tolerance;
+      else rule.tolerance = Number(value);
+    }, { type: "number" })));
+  } else if (["judge", "manual"].includes(method)) {
+    section.append(field("Rubric", input(rule.rubric, (value) => { rule.rubric = value; }, { rows: 2 })));
+    if (method === "judge") section.append(field("Pass threshold (0–1)", input(rule.threshold ?? 0.5, (value) => {
+      if (value === "") delete rule.threshold;
+      else rule.threshold = Number(value);
+    }, { type: "number" })));
+  } else {
+    const source = [];
+    section.append(jsonControl("Evaluation rule (JSON)", rule, source));
+    readers.push(() => {
+      const value = source[0]();
+      if (!value || !methods.some(([method]) => method === value.method)) {
+        throw new Error("Evaluation rule JSON needs a supported method");
+      }
+      owner.evaluate = value;
+    });
+  }
+}
+
 function caseEditor(index) {
   const existing = benchmark.cases[index];
   const kind = benchmark.type === "categorized" || benchmark.type === "mixed" ? "questions" : benchmark.type;
@@ -178,17 +221,72 @@ function caseEditor(index) {
   const draft = existing ? structuredClone(existing) : {
     id: `case-${nextId}`, category: benchmark.type === "categorized" ? "plain" : "",
     ...(benchmark.type === "mixed" ? { kind } : {}),
-    turns: [{ prompt: "", evaluate: defaultRule("exact") }],
+    turns: [kind === "task" ? { prompt: "" } : { prompt: "", evaluate: defaultRule("exact") }],
   };
   if (!existing && kind === "conversation") draft.turns.push({ prompt: "" });
-  const turnEditors = [];
-  let readChecks;
+  const ruleReaders = [];
   const container = $("editor-fields");
+
+  function appendChoices(section, turn) {
+    const choices = turn.choices;
+    if (!choices) {
+      section.append(button("+ Add choices", () => mutate(() => { turn.choices = { A: "", B: "" }; }), "text-button"));
+      return;
+    }
+    const group = element("div", undefined, "choice-editor");
+    const labels = Object.keys(choices).sort();
+    group.append(element("h3", "Answer choices"));
+    for (const label of labels) {
+      const row = element("div", undefined, "choice-row");
+      row.append(field(`Choice ${label}`, input(choices[label], (value) => { choices[label] = value; }, { rows: 2 })));
+      if (labels.length > 2) {
+        row.append(button("×", () => mutate(() => { delete choices[label]; }), "icon-btn", `Remove choice ${label}`));
+      }
+      group.append(row);
+    }
+    const actions = element("div", undefined, "actions");
+    const next = Array.from(choiceLabels).find((label) => !(label in choices));
+    if (next) actions.append(button("+ Add option", () => mutate(() => { choices[next] = ""; })));
+    if (turn.evaluate?.method !== "choice") {
+      actions.append(button("Remove choices", () => mutate(() => { delete turn.choices; }), "text-button"));
+    }
+    group.append(actions);
+    section.append(group);
+  }
+
+  function appendCheckpoints() {
+    const group = element("div", undefined, "checkpoint-editor");
+    const header = element("div", undefined, "case-turn-head");
+    header.append(element("h3", "Task checkpoints"));
+    const checks = draft.checks || [];
+    if (checks.length < 30) header.append(button("+ Add checkpoint", () => mutate(() => {
+      draft.checks = [...checks, { name: "", target: "final", evaluate: defaultRule("contains") }];
+    })));
+    group.append(header);
+    checks.forEach((check, index) => {
+      const section = element("div", undefined, "case-turn");
+      const row = element("div", undefined, "case-turn-head");
+      row.append(element("h3", `Checkpoint ${index + 1}`),
+        button("Remove", () => mutate(() => { checks.splice(index, 1); }), "text-button", `Remove checkpoint ${index + 1}`));
+      const targetChoices = check.target === "final" ? draft.turns.at(-1).choices : undefined;
+      const offeredMethods = methods.filter(([method]) => method !== "choice" || targetChoices || check.evaluate.method === "choice");
+      section.append(
+        row,
+        field("Checkpoint name", input(check.name, (value) => { check.name = value; })),
+        field("Check against", select([["final", "Final reply"], ["transcript", "All assistant replies"]],
+          check.target, (value) => mutate(() => { check.target = value; }))),
+        field("Evaluation method", select(offeredMethods, check.evaluate.method,
+          (value) => mutate(() => { check.evaluate = defaultRule(value); }))),
+      );
+      appendRuleFields(section, check, targetChoices, ruleReaders);
+      group.append(section);
+    });
+    container.append(group);
+  }
 
   function draw() {
     container.replaceChildren();
-    turnEditors.length = 0;
-    readChecks = undefined;
+    ruleReaders.length = 0;
     const activeKind = draft.kind || kind;
     if (benchmark.type === "mixed") {
       container.append(field("Case type", select(
@@ -196,6 +294,10 @@ function caseEditor(index) {
         activeKind, (value) => mutate(() => {
           draft.kind = value;
           if (value === "conversation" && draft.turns.length === 1) draft.turns.push({ prompt: "" });
+          const first = draft.turns[0];
+          if (value === "task" && !existing && first.evaluate?.method === "exact" && first.evaluate.expected === "") {
+            delete first.evaluate;
+          }
         }),
       )));
     }
@@ -225,54 +327,24 @@ function caseEditor(index) {
       const promptKey = generated ? "follow_up" : "prompt";
       section.append(field(generated ? "Follow-up objective" : "Prompt", input(turn[promptKey], (value) => { turn[promptKey] = value; }, { rows: 3 })));
       const method = turn.evaluate?.method || "";
-      section.append(field("Evaluation method", select([["", "No grade"], ...methods.map((name) => [name, name])],
+      section.append(field("Evaluation method", select([["", "No grade"], ...methods],
         method, (value) => mutate(() => {
           if (value) turn.evaluate = defaultRule(value);
           else delete turn.evaluate;
           if (value === "choice" && !turn.choices) turn.choices = { A: "", B: "" };
         }))));
-      if (!turn.choices) {
-        section.append(button("+ Add choices", () => mutate(() => { turn.choices = { A: "", B: "" }; }), "text-button"));
-      } else {
-        const choices = [];
-        section.append(jsonControl("Choices (JSON object)", turn.choices, choices, 3));
-        turnEditors.push(() => { turn.choices = choices[0](); });
-        section.append(button("Remove choices", () => mutate(() => { delete turn.choices; }), "text-button"));
-      }
-      if (method) {
-        const rule = turn.evaluate;
-        if (["exact", "choice", "contains", "excludes"].includes(method) && typeof rule.expected === "string") {
-          section.append(field("Expected answer", input(rule.expected, (value) => { rule.expected = value; })));
-        } else if (method === "numeric") {
-          section.append(field("Expected number", input(rule.expected, (value) => { rule.expected = Number(value); }, { type: "number" })));
-          section.append(field("Absolute tolerance", input(rule.tolerance ?? 0, (value) => { rule.tolerance = Number(value); }, { type: "number" })));
-        } else if (["judge", "manual"].includes(method)) {
-          section.append(field("Rubric", input(rule.rubric, (value) => { rule.rubric = value; }, { rows: 2 })));
-          if (method === "judge") section.append(field("Pass threshold (0–1)", input(rule.threshold ?? 0.5, (value) => { rule.threshold = Number(value); }, { type: "number" })));
-        } else {
-          const ruleSource = [];
-          section.append(jsonControl("Evaluation rule (JSON)", rule, ruleSource));
-          turnEditors.push(() => { turn.evaluate = ruleSource[0](); });
-        }
-      }
+      appendChoices(section, turn);
+      if (method) appendRuleFields(section, turn, turn.choices, ruleReaders);
       container.append(section);
     });
-    if (activeKind !== "questions") container.append(button("+ Add turn", () => mutate(() => draft.turns.push({ prompt: "" }))));
-    if (activeKind === "task") {
-      const checks = [];
-      container.append(jsonControl("Task checkpoints (JSON array)", draft.checks || [], checks, 6));
-      readChecks = checks[0];
+    if (activeKind !== "questions" && draft.turns.length < 20) {
+      container.append(button("+ Add turn", () => mutate(() => draft.turns.push({ prompt: "" }))));
     }
+    if (activeKind === "task") appendCheckpoints();
   }
 
   function sync() {
-    turnEditors.forEach((read) => read());
-    if (readChecks) {
-      const checks = readChecks();
-      if (!Array.isArray(checks)) throw new Error("Task checkpoints must be a JSON array");
-      if (checks.length) draft.checks = checks;
-      else delete draft.checks;
-    }
+    ruleReaders.forEach((read) => read());
   }
 
   function mutate(change) {
@@ -290,6 +362,7 @@ function caseEditor(index) {
   modal(existing ? "Edit case" : "Add case", "Define the prompts and how this case is evaluated.", draw, async () => {
     sync();
     const candidate = structuredClone(draft);
+    if ((candidate.kind || kind) !== "task" || !candidate.checks?.length) delete candidate.checks;
     for (const key of ["category", "system_prompt"]) if (!candidate[key]?.trim()) delete candidate[key];
     await api("/v1/benchmarks/validate", "POST", { version: 1, type: benchmark.type, name: "Case check", cases: [candidate] });
     if (benchmark.cases.some((item, i) => i !== index && item.id === candidate.id)) throw new Error("Case ID already exists");

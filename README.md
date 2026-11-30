@@ -15,6 +15,8 @@ python -m benchbuilder serve
 
 Open **http://127.0.0.1:3000**. Select a benchmark type, edit its cases or import a JSON definition or CSV question list, and add a target model. To try the complete workflow without a credential, choose **Load offline demo**, then **Run benchmark**. Export your definition and download the results before closing the session.
 
+In the case editor, select the multiple-choice evaluator to enter answer options and pick the correct label. For a task case, use **Add checkpoint** to grade the final reply or all assistant replies with an independent rule.
+
 Optional installation makes the `benchbuilder` command available on your PATH:
 
 ```bash

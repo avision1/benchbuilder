@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from playwright.sync_api import expect, sync_playwright
 
+from benchbuilder.runner import prompt_with_choices
 from benchbuilder.server import create_server
 
 
@@ -89,6 +90,66 @@ def job_report(request, base, payload):
 
 
 class BrowserSmoke(unittest.TestCase):
+    def test_author_choices_and_task_checkpoints(self):
+        with serving(create_server(0)) as base, sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=os.environ.get("CHROME_BIN"))
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            page.set_default_timeout(8000)
+            page.goto(base)
+            button(page, "+ Add case").click()
+            editor = page.locator("#editor")
+            editor.get_by_label("Prompt", exact=True).fill("Which option is even?")
+            editor.get_by_label("Evaluation method").select_option("choice")
+            editor.get_by_label("Choice A", exact=True).fill("3")
+            editor.get_by_label("Choice B", exact=True).fill("4")
+            button(page, "+ Add option").click()
+            editor.get_by_label("Choice C", exact=True).fill("5")
+            editor.get_by_label("Correct choice").select_option("B")
+            button(page, "Save changes").click()
+            expect(editor).not_to_be_visible()
+
+            button(page, "+ Add case").click()
+            editor.get_by_label("Case type").select_option("task")
+            editor.get_by_label("Prompt", exact=True).fill("Return the measured value.")
+            editor.get_by_label("Weight").fill("1.5")
+            button(page, "+ Add checkpoint").click()
+            first = editor.locator(".checkpoint-editor .case-turn").first
+            first.get_by_label("Checkpoint name").fill("Within tolerance")
+            first.get_by_label("Evaluation method").select_option("numeric")
+            first.get_by_label("Expected number").fill("2.5")
+            first.get_by_label("Absolute tolerance").fill("0.02")
+            button(page, "+ Add checkpoint").click()
+            second = editor.locator(".checkpoint-editor .case-turn").nth(1)
+            second.get_by_label("Checkpoint name").fill("Value appears in transcript")
+            second.get_by_label("Check against").select_option("transcript")
+            second.get_by_label("Expected answer").fill("2.51")
+            button(page, "+ Add checkpoint").click()
+            button(page, "Remove checkpoint 3").click()
+            assert editor.evaluate("node => node.scrollWidth <= node.clientWidth")
+            button(page, "Save changes").click()
+            expect(editor).not_to_be_visible()
+
+            with page.expect_download() as download:
+                button(page, "Export benchmark").click()
+            definition = json.loads(download.value.path().read_bytes())
+            choice_case, task_case = definition["cases"][-2:]
+            turn = choice_case["turns"][0]
+            assert turn["choices"] == {"A": "3", "B": "4", "C": "5"}
+            assert turn["evaluate"] == {"method": "choice", "expected": "B"}
+            assert task_case["weight"] == 1.5
+            assert task_case["checks"][0]["evaluate"] == {"method": "numeric", "expected": 2.5, "tolerance": 0.02}
+            assert len(task_case["checks"]) == 2
+            assert task_case["checks"][1]["target"] == "transcript"
+
+            report = job_report(page.request, base, {
+                "benchmark": {"version": 1, "name": "New cases", "type": "mixed", "cases": [choice_case, task_case]},
+                "models": [{"id": "fixture", "provider": "replay", "responses": {
+                    prompt_with_choices(turn, turn["prompt"]): "B", "Return the measured value.": "2.51",
+                }}],
+            })
+            assert [row["status"] for row in report["models"][0]["cases"]] == ["pass", "pass"]
+            browser.close()
+
     def test_builder_and_live_http(self):
         with (
             serving(ThreadingHTTPServer(("127.0.0.1", 0), Fixture)) as model_url,
