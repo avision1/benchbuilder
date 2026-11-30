@@ -19,11 +19,11 @@
   <main class="shell">
     <section class="hero">
       <div><h1>Benchmark builder</h1><p>Design evaluations and compare how your models perform.</p></div>
-      <div class="actions"><button id="import" class="btn" type="button">Import JSON or CSV</button><button id="export" class="btn" type="button">Export benchmark</button><input type="file" id="upload" accept="application/json,text/csv,.json,.csv" hidden></div>
+      <div class="actions"><button id="new-suite" class="btn" type="button">New suite</button><button id="import" class="btn" type="button">Import JSON or CSV</button><button id="export" class="btn" type="button">Export benchmark</button><input type="file" id="upload" accept="application/json,text/csv,.json,.csv" hidden></div>
     </section>
     <section id="builder">
       <section class="type-section" aria-labelledby="type-title">
-        <h2 id="type-title">Benchmark type</h2>
+        <h2 id="type-title">Starter templates</h2>
         <div id="types" class="types"></div>
       </section>
       <div class="work-grid">
@@ -34,8 +34,10 @@
               <label>Benchmark name<input id="name" maxlength="160" required></label>
               <label>Description <span class="optional">(optional)</span><input id="description" maxlength="20000" placeholder="What does this benchmark measure?"></label>
               <label class="wide">System prompt <span class="optional">(optional)</span><textarea id="system" rows="2" placeholder="Instructions shared by all cases"></textarea></label>
+              <label class="checkbox wide"><input id="require-categories" type="checkbox"> Require a category on each case</label>
             </div>
             <div class="cases-head"><div><h3>Test cases <span id="case-count" class="count"></span></h3></div><button class="btn btn-small" id="add-case" type="button">+ Add case</button></div>
+            <div class="case-filters"><label>Search cases<input id="case-search" type="search" placeholder="Prompt or case ID"></label><label>Category<select id="case-category"></select></label></div>
             <div id="cases"></div>
           </section>
           <section class="panel">
@@ -62,6 +64,7 @@
       </div>
     </section>
     <section id="results" hidden>
+      <div class="report-tools"><button class="btn" id="load-report" type="button">Load saved report</button><input type="file" id="report-file" accept="application/json,.json" hidden></div>
       <div class="panel progress-panel" id="progress-panel" hidden>
         <div class="panel-head"><div><h2 id="run-status">Running benchmark</h2><p id="progress-label"></p></div><button class="btn" id="cancel" type="button">Cancel run</button></div>
         <progress id="progress" value="0" max="1"></progress>

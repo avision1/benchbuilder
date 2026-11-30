@@ -18,7 +18,8 @@ def demo():
 
 
 def csv_report(report):
-    columns = ["model", "case_id", "category", "repetition", "status", "score", "weight", "error"]
+    columns = ["model", "case_id", "category", "repetition", "status", "score", "weight", "error",
+               "latency_ms", "input_tokens", "output_tokens"]
     output = io.StringIO(newline="")
     writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
     writer.writeheader()
@@ -26,6 +27,10 @@ def csv_report(report):
         for row in model["cases"]:
             record = {key: row.get(key) for key in columns}
             record["model"] = model["id"]
+            calls = [call for call in row.get("calls", []) if call["role"] == "target"]
+            for key in ("latency_ms", "input_tokens", "output_tokens"):
+                values = [call[key] for call in calls if call.get(key) is not None]
+                record[key] = sum(values) if values else None
             for key, value in record.items():
                 if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
                     record[key] = "'" + value
@@ -33,7 +38,7 @@ def csv_report(report):
     return output.getvalue()
 
 
-def questions_from_csv(source, name, categorized=False):
+def questions_from_csv(source, name, require_categories=False):
     """Import independent questions from a spreadsheet CSV."""
     from .schema import ValidationError, compile_benchmark
 
@@ -77,6 +82,8 @@ def questions_from_csv(source, name, categorized=False):
         if isinstance(exc, ValidationError):
             raise
         raise ValidationError(f"CSV line {reader.line_num}: {exc}") from None
-    result = {"version": 1, "name": name, "type": "categorized" if categorized else "questions", "cases": cases}
+    result = {"version": 1, "name": name, "type": "suite", "cases": cases}
+    if require_categories:
+        result["require_categories"] = True
     compile_benchmark(result)
     return result

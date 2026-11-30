@@ -38,6 +38,9 @@ class Fixture(BaseHTTPRequestHandler):
             answer = "Red."
         elif prompt == "Planet?":
             answer = "Mars"
+        elif prompt == "Reply with OK.":
+            assert 1 <= body["max_tokens"] <= 16
+            answer = "OK"
         elif prompt == "Slow?":
             slow_started.set()
             time.sleep(0.55)
@@ -148,6 +151,31 @@ class BrowserSmoke(unittest.TestCase):
                 }}],
             })
             assert [row["status"] for row in report["models"][0]["cases"]] == ["pass", "pass"]
+
+            count = len(definition["cases"])
+            button(page, "Multi-round Evaluate context across turns").click()
+            expect(page.locator("#case-count")).to_have_text(str(count + 2))
+            page.get_by_label("Search cases").fill("Which option is even?")
+            expect(page.locator(".case-row")).to_have_count(1)
+            button(page, f"Duplicate {choice_case['id']}").click()
+            expect(page.locator(".case-row")).to_have_count(2)
+            duplicate = f"{choice_case['id']}-2"
+            button(page, f"Move {duplicate} up").click()
+            expect(page.locator(".case-row").first.get_by_role("button", name=f"Edit {duplicate}", exact=True)).to_be_visible()
+            button(page, f"Edit {duplicate}").click()
+            editor.get_by_label("Evaluation method", exact=True).select_option("any")
+            editor.get_by_label("Expected answer", exact=True).fill("B")
+            button(page, "+ Add expected text").click()
+            editor.get_by_label("Expected text 2", exact=True).fill("Option B")
+            button(page, "+ Add sub-rule").click()
+            editor.get_by_label("Sub-rule method").nth(1).select_option("choice")
+            editor.get_by_label("Correct choice").select_option("B")
+            button(page, "Save changes").click()
+            expect(editor).not_to_be_visible()
+            page.get_by_label("Benchmark name").fill("Restored suite")
+            page.reload()
+            expect(page.get_by_label("Benchmark name")).to_have_value("Restored suite")
+            expect(page.locator("#case-count")).to_have_text(str(count + 3))
             browser.close()
 
     def test_builder_and_live_http(self):
@@ -176,6 +204,14 @@ class BrowserSmoke(unittest.TestCase):
             with page.expect_download() as download:
                 page.get_by_role("link", name="Download CSV").click()
             assert "candidate,addition" in download.value.path().read_text()
+            button(page, "addition · Trial 1").click()
+            matrix = page.locator(".matrix-inspection")
+            expect(matrix.get_by_role("heading", name="reference")).to_be_visible()
+            expect(matrix.get_by_role("heading", name="candidate")).to_be_visible()
+            page.locator("#report-file").set_input_files({
+                "name": "earlier.report.json", "mimeType": "application/json", "buffer": json.dumps(report).encode(),
+            })
+            expect(page.get_by_text("Saved report loaded.")).to_be_visible()
 
             button(page, "Builder").click()
             button(page, "Question list Independent prompts").click()
@@ -216,14 +252,19 @@ class BrowserSmoke(unittest.TestCase):
             editor.get_by_label("Provider model name").fill("target")
             editor.get_by_label("API base URL").fill(model_url + "/v1")
             editor.get_by_label("API key", exact=True).fill("local-test-key")
+            button(page, "Test model").click()
+            expect(editor.get_by_text("Connection OK", exact=False)).to_be_visible()
             button(page, "Save changes").click()
             expect(editor).not_to_be_visible()
+            assert "local-test-key" not in page.evaluate("localStorage.getItem('benchbuilder.draft.v1') || ''")
             button(page, "Run benchmark").click()
             expect(page.get_by_role("heading", name="local-fixture case results")).to_be_visible()
             page.get_by_text("case-2 · explanation · Trial 1 ·", exact=False).click()
             page.get_by_label("Manual score").fill("1")
+            page.get_by_label("Review note").fill("The explanation is correct.")
             button(page, "Save rating").click()
             expect(page.get_by_text("Rating saved and scores recalculated.")).to_be_visible()
+            expect(page.get_by_text("Review note: The explanation is correct.", exact=True)).to_be_visible()
             expect(page.get_by_text("100.00", exact=True)).to_be_visible()
             with page.expect_download() as download:
                 page.get_by_role("link", name="Download JSON").click()

@@ -11,8 +11,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.error import HTTPError
 
+from benchbuilder.evaluation import evaluate
 from benchbuilder.library import csv_report, demo, questions_from_csv, template
-from benchbuilder.providers import Model, ProviderError
+from benchbuilder.providers import Model, ProviderError, Reply
+from benchbuilder.report_diff import diff_reports
 from benchbuilder.runner import apply_reviews, prepare, prompt_with_choices, run
 from benchbuilder.schema import KINDS, ValidationError, compile_benchmark, strict_json
 from benchbuilder.scoring import ScoreError, compile_score, score
@@ -113,7 +115,8 @@ class BenchmarkTests(unittest.TestCase):
             "CSV", True,
         )
         turn = data["cases"][0]["turns"][0]
-        self.assertEqual(data["type"], "categorized")
+        self.assertEqual(data["type"], "suite")
+        self.assertTrue(data["require_categories"])
         self.assertEqual(turn["evaluate"]["expected"], "B")
         prompt = prompt_with_choices(turn, turn["prompt"])
         result = run(prepare({"benchmark": data, "models": [replay("model", {prompt: "(b)"})]}))
@@ -121,6 +124,82 @@ class BenchmarkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "column count"):
             questions_from_csv("prompt,expected\nIncomplete\n", "CSV")
 
+    def test_suite_reuses_legacy_case_shapes_and_requires_categories_on_demand(self):
+        legacy = {**template("categorized"), "type": "categorized"}
+        compile_benchmark(legacy)
+        source = template("questions")
+        source["cases"].extend(template("task")["cases"])
+        compile_benchmark(source)
+        source["require_categories"] = True
+        source["cases"][0].pop("category")
+        with self.assertRaisesRegex(ValidationError, "category"):
+            compile_benchmark(source)
+
+    def test_weighted_checkpoint_any_rule_and_manual_threshold(self):
+        source = {"version": 1, "type": "suite", "name": "Weighted review", "cases": [{
+            "id": "task", "kind": "task", "turns": [{"prompt": "Return a number."}],
+            "checks": [
+                {"name": "Quality", "target": "final", "weight": 3, "evaluate": {
+                    "method": "any", "threshold": 0.8, "rules": [
+                        {"method": "exact", "expected": "10"},
+                        {"method": "manual", "rubric": "Review suitability", "threshold": 0.8},
+                    ],
+                }},
+                {"name": "Format", "target": "final", "evaluate": {"method": "numeric", "expected": 12}},
+            ],
+        }]}
+        request = {"benchmark": source, "models": [replay("fixture", {"Return a number.": "12"})]}
+        report = run(prepare(request))
+        rating = {"model": "fixture", "case_id": "task", "repetition": 1,
+                  "review_key": "check-1.2", "score": 0.85, "note": "Meets the tolerance."}
+        updated = apply_reviews(report, [rating])
+        row = updated["models"][0]["cases"][0]
+        self.assertEqual(row["status"], "pass")
+        self.assertAlmostEqual(row["score"], 0.8875)
+        self.assertEqual(row["grades"][0]["rules"][1]["status"], "pass")
+        self.assertEqual(row["grades"][0]["rules"][1]["note"], rating["note"])
+        self.assertEqual(report["models"][0]["cases"][0]["status"], "review")
+
+    def test_report_diff_matches_trials_and_flags_regression(self):
+        config = demo()
+        old = run(prepare(config))
+        config["models"][0]["responses"]["What is 17 + 25? Reply with just the number."] = "0"
+        new = run(prepare(config))
+        result = diff_reports(old, new)
+        self.assertTrue(result["same_benchmark"])
+        self.assertEqual(result["regressions"], 1)
+        self.assertEqual(result["models"][1]["trials"][0]["case_id"], "addition")
+        self.assertIn("latency_ms,input_tokens,output_tokens", csv_report(new).splitlines()[0])
+
+
+class EvaluatorTests(unittest.TestCase):
+    def test_json_subset_and_optional_extraction(self):
+        examples = [
+            ({"method": "json_subset", "expected": {"items": [{"count": 2}]}},
+             '{"items":[{"count":2,"unit":"boxes"}],"ready":true}', "pass"),
+            ({"method": "json_subset", "expected": {"items": [{"count": 1}]}},
+             '{"items":[{"count":true}]}', "fail"),
+            ({"method": "numeric", "expected": 42, "extract": "last_number"}, "After the 10% discount, it is $42.", "pass"),
+            ({"method": "numeric", "expected": 42}, "Answer: $42", "fail"),
+            ({"method": "choice", "expected": "B", "extract": "prefix"}, "Answer: B. 23", "pass"),
+            ({"method": "choice", "expected": "B"}, "Answer: B. 23", "fail"),
+        ]
+        for rule, answer, status in examples:
+            with self.subTest(rule=rule, answer=answer):
+                self.assertEqual(evaluate(rule, {"answer": answer}, None, "turn-1")["status"], status)
+
+    def test_judge_retries_malformed_reply_and_receives_reference(self):
+        replies = iter(("Please retry", '{"score":0.85,"reason":"Correct"}'))
+        calls = []
+
+        def chat(role, messages):
+            calls.append((role, json.loads(messages[-1]["content"])))
+            return Reply(next(replies), 2)
+
+        grade = evaluate({"method": "judge", "rubric": "Check against the reference", "expected": "42"},
+                         {"answer": "42"}, chat, "turn-1")
+        self.assertEqual(grade["score"], 0.85)
+        self.assertEqual([payload["reference_answer"] for _, payload in calls], ["42", "42"])
 
 class FormulaTests(unittest.TestCase):
     def test_conditional_category_formula_is_lazy(self):
@@ -181,6 +260,11 @@ class ProviderTests(unittest.TestCase):
             factory.return_value.open.side_effect = HTTPError("https://api.openai.com", 401, "", {}, io.BytesIO(b"sensitive body"))
             with self.assertRaisesRegex(ProviderError, "^Provider returned HTTP 401$"):
                 model.chat([{"role": "user", "content": "Hi"}], threading.Event())
+        with patch("benchbuilder.providers.build_opener") as factory:
+            body = b'{"error":{"code":"model_not_found","message":"hidden-value"}}'
+            factory.return_value.open.side_effect = HTTPError("https://api.openai.com", 404, "", {}, io.BytesIO(body))
+            with self.assertRaisesRegex(ProviderError, r"^Provider returned HTTP 404 \(model_not_found\)$"):
+                model.chat([{"role": "user", "content": "Hi"}], threading.Event())
 
 
 class HttpTests(unittest.TestCase):
@@ -205,7 +289,8 @@ class HttpTests(unittest.TestCase):
         self.assertIn(b"BenchBuilder", index)
         code, _, schema = self.http("GET", "/v1")
         self.assertEqual(code, 200)
-        self.assertIn("mixed", schema["benchmark_types"])
+        self.assertEqual(schema["benchmark_types"], ["suite"])
+        self.assertIn("mixed", schema["legacy_benchmark_types"])
         code, _, state = self.http("POST", "/v1/runs", demo())
         self.assertEqual(code, 202)
         prefix = "/v1/runs/" + state["id"]

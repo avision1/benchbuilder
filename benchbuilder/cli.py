@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .library import csv_report, demo, questions_from_csv, template
 from .providers import ProviderError
+from .report_diff import diff_reports
 from .runner import apply_reviews, prepare, run
 from .schema import KINDS, ValidationError, compile_benchmark, strict_json
 from .server import serve
@@ -43,12 +44,12 @@ def parser():
     root = argparse.ArgumentParser(prog="benchbuilder", description="Create and run local AI benchmarks")
     commands = root.add_subparsers(dest="command", required=True)
     init = commands.add_parser("init", help="generate an editable benchmark template")
-    init.add_argument("type", choices=KINDS)
+    init.add_argument("template", choices=KINDS)
     init.add_argument("-o", "--output", default="-")
     csv_import = commands.add_parser("import-csv", help="create a question benchmark from a CSV")
     csv_import.add_argument("input")
     csv_import.add_argument("--name", required=True)
-    csv_import.add_argument("--categorized", action="store_true")
+    csv_import.add_argument("--require-categories", "--categorized", action="store_true")
     csv_import.add_argument("-o", "--output", default="-")
     validate = commands.add_parser("validate", help="validate a benchmark definition")
     validate.add_argument("benchmark")
@@ -67,6 +68,11 @@ def parser():
     export = commands.add_parser("export", help="export an existing JSON report to CSV")
     export.add_argument("report")
     export.add_argument("-o", "--output", default="-")
+    diff = commands.add_parser("diff", help="compare two reports by model and trial")
+    diff.add_argument("old")
+    diff.add_argument("new")
+    diff.add_argument("-o", "--output", default="-")
+    diff.add_argument("--fail-on-regression", action="store_true")
     web = commands.add_parser("serve", help="start the localhost web interface and API")
     web.add_argument("--port", type=port, metavar="PORT", default=3000)
     return root
@@ -78,10 +84,10 @@ def main(argv=None):
         if args.command == "serve":
             serve(args.port)
         elif args.command == "init":
-            write_json(template(args.type), args.output)
+            write_json(template(args.template), args.output)
         elif args.command == "import-csv":
             source = sys.stdin.read() if args.input == "-" else Path(args.input).read_text(encoding="utf-8")
-            write_json(questions_from_csv(source, args.name, args.categorized), args.output)
+            write_json(questions_from_csv(source, args.name, args.require_categories), args.output)
         elif args.command == "validate":
             benchmark = read(args.benchmark)
             compile_benchmark(benchmark)
@@ -104,6 +110,11 @@ def main(argv=None):
             write_json(apply_reviews(read(args.report), read(args.ratings)), args.output)
         elif args.command == "export":
             write(csv_report(read(args.report)), args.output)
+        elif args.command == "diff":
+            result = diff_reports(read(args.old), read(args.new))
+            write_json(result, args.output)
+            if args.fail_on_regression and result["regressions"]:
+                return 1
     except KeyboardInterrupt:
         return 130
     except (OSError, ValidationError, ProviderError, ValueError, KeyError, TypeError, RecursionError) as exc:

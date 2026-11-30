@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 
 from .library import csv_report, demo, questions_from_csv, template
-from .providers import PROVIDERS, ProviderError
+from .providers import PROVIDERS, Model, ProviderError, validate_model
 from .runner import apply_reviews, prepare, run
 from .schema import KINDS, METHODS, ValidationError, compile_benchmark, obj, require, strict_json, summarize_requirements
 from .scoring import METRICS
@@ -145,7 +145,8 @@ class Handler(BaseHTTPRequestHandler):
                 file, mime = ASSETS[path]
                 return self.respond(200, files("benchbuilder").joinpath("static", file).read_bytes(), mime)
             if path == "/v1":
-                return self.respond(200, {"benchmark_types": KINDS, "evaluation_methods": METHODS,
+                return self.respond(200, {"benchmark_types": ("suite",), "legacy_benchmark_types": KINDS,
+                                          "templates": KINDS, "evaluation_methods": METHODS,
                                           "providers": PROVIDERS, "score_metrics": sorted(METRICS)})
             if path == "/v1/templates/demo":
                 return self.respond(200, demo())
@@ -160,10 +161,23 @@ class Handler(BaseHTTPRequestHandler):
                                       "scores": list(formulas), "requires": summarize_requirements(benchmark)})
         if method == "POST" and path == "/v1/benchmarks/import-csv":
             payload = self.body()
-            obj(payload, "import", "csv name categorized", ["csv", "name"])
+            obj(payload, "import", "csv name categorized require_categories", ["csv", "name"])
             require(isinstance(payload["csv"], str), "csv", "expected CSV text")
-            require(type(payload.get("categorized", False)) is bool, "categorized", "expected true or false")
-            return self.respond(200, questions_from_csv(payload["csv"], payload["name"], payload.get("categorized", False)))
+            require(not ("categorized" in payload and "require_categories" in payload), "import", "provide only one category option")
+            categories = payload.get("require_categories", payload.get("categorized", False))
+            require(type(categories) is bool, "require_categories", "expected true or false")
+            return self.respond(200, questions_from_csv(payload["csv"], payload["name"], categories))
+        if method == "POST" and path == "/v1/models/test":
+            config = self.body()
+            validate_model(config, "model")
+            require(config["provider"] != "replay", "model", "model test requires an HTTP provider")
+            cap = {**config, "max_tokens": min(config.get("max_tokens", 16), 16), "retries": 0,
+                   "timeout_seconds": min(config.get("timeout_seconds", 15), 15)}
+            try:
+                reply = Model(cap).chat([{"role": "user", "content": "Reply with OK."}], threading.Event())
+            except ProviderError as exc:
+                raise HttpError(502, str(exc)) from None
+            return self.respond(200, {"ok": True, "latency_ms": reply.latency_ms})
         if method == "POST" and path == "/v1/runs":
             job = self.server.jobs.create(prepare(self.body()))
             if job is None:

@@ -7,7 +7,8 @@ from .scoring import ScoreError, compile_score
 
 
 KINDS = ("questions", "categorized", "conversation", "task", "mixed")
-METHODS = ("exact", "choice", "contains", "excludes", "numeric", "json", "judge", "manual", "all")
+CASE_KINDS = ("questions", "conversation", "task")
+METHODS = ("exact", "choice", "contains", "excludes", "numeric", "json", "json_subset", "judge", "manual", "all", "any")
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\Z")
 
 
@@ -48,13 +49,13 @@ def items(value, path, low, high):
 
 
 def evaluator(rule, path, choices=None, depth=0):
-    obj(rule, path, "method expected tolerance rubric threshold rules", ["method"])
+    obj(rule, path, "method expected tolerance rubric threshold rules extract", ["method"])
     method = rule["method"]
     require(method in METHODS, path, "unknown evaluation method")
     fields = {
-        "exact": "expected", "choice": "expected", "contains": "expected", "excludes": "expected",
-        "numeric": "expected tolerance", "json": "expected", "judge": "rubric threshold",
-        "manual": "rubric", "all": "rules threshold",
+        "exact": "expected", "choice": "expected extract", "contains": "expected", "excludes": "expected",
+        "numeric": "expected tolerance extract", "json": "expected", "json_subset": "expected",
+        "judge": "rubric threshold expected", "manual": "rubric threshold", "all": "rules threshold", "any": "rules threshold",
     }
     obj(rule, path, "method " + fields[method], ["method"])
     expected = rule.get("expected")
@@ -67,16 +68,23 @@ def evaluator(rule, path, choices=None, depth=0):
     elif method == "numeric":
         number(expected, path + ".expected", -1e100, 1e100)
         number(rule.get("tolerance", 0), path + ".tolerance", 0, 1e100)
-    elif method == "json":
+    elif method in ("json", "json_subset"):
         require("expected" in rule, path, "JSON evaluation requires expected")
+        if method == "json_subset":
+            require(isinstance(expected, dict), path, "JSON subset requires an object")
     elif method in ("judge", "manual"):
         string(rule.get("rubric"), path + ".rubric")
-    elif method == "all":
+        if "expected" in rule:
+            string(expected, path + ".expected")
+    elif method in ("all", "any"):
         require(depth < 3, path, "rule nesting exceeds the limit")
         for i, child in items(rule.get("rules"), path + ".rules", 1, 20):
             evaluator(child, f"{path}.rules[{i}]", choices, depth + 1)
     if "threshold" in rule:
         number(rule["threshold"], path + ".threshold", 0, 1)
+    if "extract" in rule:
+        require(rule["extract"] == {"choice": "prefix", "numeric": "last_number"}[method],
+                path + ".extract", "unsupported extraction mode for this method")
 
 
 def uses_method(rule, method):
@@ -84,11 +92,12 @@ def uses_method(rule, method):
 
 
 def compile_benchmark(data):
-    obj(data, "benchmark", "version name description type system_prompt cases scores", ["version", "name", "type", "cases"])
+    obj(data, "benchmark", "version name description type system_prompt cases scores require_categories", ["version", "name", "type", "cases"])
     require(type(data["version"]) is int and data["version"] == 1, "version", "expected schema version 1")
     string(data["name"], "name", 160)
     kind = data["type"]
-    require(kind in KINDS, "type", "unknown benchmark type")
+    require(kind in (*KINDS, "suite"), "type", "unknown benchmark type")
+    require(type(data.get("require_categories", False)) is bool, "require_categories", "expected true or false")
     for key in ("description", "system_prompt"):
         if key in data:
             string(data[key], key)
@@ -99,11 +108,12 @@ def compile_benchmark(data):
         identifier(case["id"], path + ".id")
         require(case["id"] not in ids, path, "duplicate case ID")
         ids.add(case["id"])
-        case_kind = case.get("kind", kind if kind != "categorized" else "questions")
-        require(case_kind in ("questions", "conversation", "task"), path, "expected questions, conversation, or task")
-        require(kind == "mixed" or case_kind == ("questions" if kind == "categorized" else kind),
+        default_kind = "questions" if kind in ("categorized", "suite") else kind
+        case_kind = case.get("kind", default_kind)
+        require(case_kind in CASE_KINDS, path, "expected questions, conversation, or task")
+        require(kind in ("mixed", "suite") or case_kind == default_kind,
                 path, "case kind conflicts with benchmark type")
-        if "category" in case or kind == "categorized":
+        if "category" in case or kind == "categorized" or data.get("require_categories"):
             string(case.get("category"), path + ".category", 80)
         categories.add(case.get("category", "uncategorized"))
         number(case.get("weight", 1), path + ".weight", 0.000001, 1e6)
@@ -133,8 +143,9 @@ def compile_benchmark(data):
             require(case_kind == "task", path, "checks are only available for task cases")
             for i, check in items(case["checks"], path + ".checks", 1, 30):
                 sub = f"{path}.checks[{i}]"
-                obj(check, sub, "name target evaluate", ["name", "target", "evaluate"])
+                obj(check, sub, "name target evaluate weight", ["name", "target", "evaluate"])
                 string(check["name"], sub + ".name", 120)
+                number(check.get("weight", 1), sub + ".weight", 0.000001, 1e6)
                 require(check["target"] in ("final", "transcript"), sub, "expected final or transcript")
                 evaluator(check["evaluate"], sub + ".evaluate", case["turns"][-1].get("choices") if check["target"] == "final" else None)
                 graded = True

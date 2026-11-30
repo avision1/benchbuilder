@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "Categorized question list",
-  "type": "categorized",
+  "type": "suite",
   "cases": [
     {
       "id": "plain-format",

@@ -14,6 +14,11 @@ from .schema import identifier, number, obj, require, strict_json, string
 PROVIDERS = ("openai", "openai-compatible", "anthropic", "replay")
 DEFAULTS = {"openai": "https://api.openai.com/v1", "anthropic": "https://api.anthropic.com/v1"}
 TRANSIENT = {408, 429, 500, 502, 503, 504}
+ERROR_CODES = frozenset({
+    "authentication_error", "context_length_exceeded", "insufficient_quota", "invalid_api_key",
+    "invalid_request_error", "model_not_found", "not_found_error", "overloaded_error",
+    "permission_error", "rate_limit_error", "rate_limit_exceeded", "unsupported_parameter", "unsupported_value",
+})
 
 
 class ProviderError(RuntimeError):
@@ -37,6 +42,18 @@ class Reply:
 
 def visible_ascii(text):
     return all(33 <= ord(char) <= 126 for char in text)
+
+
+def safe_error_code(response):
+    try:
+        error = strict_json(response.read(16384)).get("error")
+        for name in ("code", "type"):
+            value = error.get(name)
+            if isinstance(value, str) and value in ERROR_CODES:
+                return f" ({value})"
+    except (AttributeError, OSError, ValueError, RecursionError):
+        pass
+    return ""
 
 
 def validate_model(config, path):
@@ -150,11 +167,13 @@ class Model:
             except HTTPError as exc:
                 status = exc.code
                 retry_after = exc.headers.get("Retry-After", "")
-                exc.close()
+                terminal = status not in TRANSIENT or attempt > retries
+                with exc:
+                    detail = safe_error_code(exc) if terminal else ""
                 if retry_after.isascii() and retry_after.isdecimal() and len(retry_after) <= 5:
                     delay = max(delay, min(60, int(retry_after)))
-                if status not in TRANSIENT or attempt > retries:
-                    raise ProviderError(f"Provider returned HTTP {status}") from None
+                if terminal:
+                    raise ProviderError(f"Provider returned HTTP {status}{detail}") from None
             except (URLError, OSError, socket.timeout):
                 if attempt > retries:
                     raise ProviderError("Provider connection failed or timed out") from None

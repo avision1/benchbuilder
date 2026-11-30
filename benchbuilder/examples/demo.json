@@ -2,7 +2,7 @@
   "benchmark": {
     "version": 1,
     "name": "Model readiness",
-    "type": "mixed",
+    "type": "suite",
     "cases": [
       {
         "kind": "questions",

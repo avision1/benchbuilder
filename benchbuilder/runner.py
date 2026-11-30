@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import datetime, timezone
 
-from .evaluation import evaluate
+from .evaluation import combined_grade, evaluate, verdict
 from .providers import Model, ProviderError, validate_model
 from .schema import compile_benchmark, items, number, obj, require, string, summarize_requirements
 from .scoring import ScoreError, score
@@ -64,7 +64,7 @@ def _result_status(grades):
         return "review", None
     return (
         "pass" if all(grade["status"] == "pass" for grade in grades) else "fail",
-        statistics.fmean(grade["score"] for grade in grades),
+        statistics.fmean([grade["score"] for grade in grades], [grade.get("weight", 1) for grade in grades]),
     )
 
 
@@ -92,9 +92,9 @@ def run_case(benchmark, case, target, auxiliary, repetition, cancelled, include_
         calls.append({"role": role, **entry})
         return reply
 
-    def grade(rule, key, label, question, answer):
+    def grade(rule, key, label, question, answer, weight=1):
         context = {"question": question, "answer": answer, "transcript": transcript}
-        grades.append({"label": label, **evaluate(rule, context, chat, key)})
+        grades.append({"label": label, "weight": weight, **evaluate(rule, context, chat, key)})
 
     try:
         for i, turn in enumerate(case["turns"], 1):
@@ -120,7 +120,7 @@ def run_case(benchmark, case, target, auxiliary, repetition, cancelled, include_
             answer = transcript[-1]["answer"]
             if check["target"] == "transcript":
                 answer = "\n".join(entry["answer"] for entry in transcript)
-            grade(check["evaluate"], f"check-{i}", check["name"], transcript[0]["prompt"], answer)
+            grade(check["evaluate"], f"check-{i}", check["name"], transcript[0]["prompt"], answer, check.get("weight", 1))
         result["status"], result["score"] = _result_status(grades)
     except ProviderError as exc:
         result.update(status="error", score=None, error=str(exc))
@@ -272,15 +272,14 @@ def apply_reviews(report, ratings):
         key = (rating["model"], rating["case_id"], rating["repetition"], rating["review_key"])
         require(key in index and key not in seen, path, "unknown or duplicate review key")
         seen.add(key)
-        index[key].update(score=rating["score"], status="pass" if rating["score"] == 1 else "fail", note=rating.get("note", ""))
+        grade = index[key]
+        grade.update(verdict("manual", rating["score"], grade.get("pass_threshold", 1), note=rating.get("note", "")))
 
     def refresh(grade):
         for child in grade.get("rules", []):
             refresh(child)
-        if grade["method"] == "all":
-            values = [child["score"] for child in grade["rules"]]
-            value = None if None in values else statistics.fmean(values)
-            grade.update(score=value, status="review" if value is None else ("pass" if value >= grade["pass_threshold"] else "fail"))
+        if grade["method"] in ("all", "any"):
+            grade.update(combined_grade(grade["method"], grade["rules"], grade["pass_threshold"]))
 
     from .scoring import compile_score
     formulas = {name: compile_score(source, categories) for name, source in updated["benchmark"]["scores"].items()}

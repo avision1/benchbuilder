@@ -3,7 +3,7 @@
 const $ = (id) => document.getElementById(id);
 const types = {
   questions: ["≡", "Question list", "Independent prompts"],
-  categorized: ["⊞", "Categorized", "Metrics for each category"],
+  categorized: ["⊞", "Safety boundaries", "Grouped instruction and format checks"],
   conversation: ["⇄", "Multi-round", "Evaluate context across turns"],
   task: ["✓", "Task completion", "Check deliverables and criteria"],
   mixed: ["◈", "Mixed suite", "Combine case types"],
@@ -11,7 +11,8 @@ const types = {
 const methods = [
   ["exact", "Exact answer"], ["choice", "Multiple choice"], ["contains", "Contains text"],
   ["excludes", "Excludes text"], ["numeric", "Numeric tolerance"], ["json", "JSON match"],
-  ["judge", "Model judge"], ["manual", "Human review"], ["all", "Combined rules"],
+  ["json_subset", "JSON subset"], ["judge", "Model judge"], ["manual", "Human review"],
+  ["all", "Combined rules (average)"], ["any", "Alternative rules (best score)"],
 ];
 const choiceLabels = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 let benchmark;
@@ -22,6 +23,9 @@ let jobId;
 let active = false;
 let noticeTimer;
 let fieldCount = 0;
+let draftTimer;
+const draftKey = "benchbuilder.draft.v1";
+const emptySuite = { version: 1, type: "suite", name: "Untitled benchmark", cases: [] };
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -106,22 +110,58 @@ function tab(name) {
   });
 }
 
-function load(definition) {
-  benchmark = definition;
-  formulas = Object.entries(benchmark.scores || {});
+function asSuite(data) {
+  const originalType = data.type;
+  return {
+    ...data, type: "suite",
+    ...(originalType === "categorized" ? { require_categories: true } : {}),
+    cases: data.cases.map((item) => ({
+      kind: ["conversation", "task"].includes(originalType) ? originalType : "questions", ...item,
+    })),
+  };
+}
+
+function load(source, savedFormulas) {
+  benchmark = asSuite(source);
+  formulas = savedFormulas ?? Object.entries(benchmark.scores || {});
   $("name").value = benchmark.name;
   $("description").value = benchmark.description || "";
   $("system").value = benchmark.system_prompt || "";
+  $("require-categories").checked = Boolean(benchmark.require_categories);
+  $("case-search").value = "";
+  $("case-category").replaceChildren();
   render();
 }
 
-function definition() {
+function draftDefinition() {
   const data = structuredClone(benchmark);
-  data.name = $("name").value.trim();
+  data.name = $("name").value;
   for (const [key, id] of [["description", "description"], ["system_prompt", "system"]]) {
     if ($(id).value.trim()) data[key] = $(id).value;
     else delete data[key];
   }
+  if ($("require-categories").checked) data.require_categories = true;
+  else delete data.require_categories;
+  delete data.scores;
+  return data;
+}
+
+function saveDraft() {
+  try {
+    localStorage.setItem(draftKey, JSON.stringify({ benchmark: draftDefinition(), formulas }));
+  } catch {
+    // A blocked or full storage area must leave authoring and export available.
+  }
+}
+
+function scheduleDraft() {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(saveDraft, 250);
+}
+
+function definition() {
+  const data = draftDefinition();
+  data.name = data.name.trim();
   const keys = formulas.map(([name]) => name.trim());
   if (new Set(keys).size !== keys.length) throw new Error("Score formula names must be unique");
   if (formulas.length) data.scores = Object.fromEntries(formulas.map(([name, formula]) => [name.trim(), formula]));
@@ -163,9 +203,9 @@ function jsonEditor(title, help, value, save) {
 
 function defaultRule(method) {
   if (method === "numeric") return { method, expected: 0, tolerance: 0 };
-  if (method === "json") return { method, expected: {} };
+  if (["json", "json_subset"].includes(method)) return { method, expected: {} };
   if (method === "judge" || method === "manual") return { method, rubric: "" };
-  if (method === "all") return { method, rules: [{ method: "exact", expected: "" }] };
+  if (["all", "any"].includes(method)) return { method, rules: [{ method: "exact", expected: "" }] };
   return { method, expected: "" };
 }
 
@@ -176,16 +216,47 @@ function jsonControl(label, value, update, rows = 4) {
   return node;
 }
 
-function appendRuleFields(section, owner, choices, readers) {
-  const rule = owner.evaluate;
+function appendRuleFields(section, rule, choices, readers, mutate, depth = 0) {
   const method = rule.method;
-  if (method === "choice") {
+  if (["all", "any"].includes(method)) {
+    appendThreshold(section, rule, 1);
+    rule.rules.forEach((child, index) => {
+      const group = element("div", undefined, "rule-group");
+      const header = element("div", undefined, "case-turn-head");
+      header.append(element("h3", `Rule ${index + 1}`));
+      if (rule.rules.length > 1) header.append(button("Remove rule", () => mutate(() => { rule.rules.splice(index, 1); }), "text-button"));
+      group.append(header, field("Sub-rule method", select(ruleMethods(choices, depth + 1), child.method,
+        (value) => mutate(() => { rule.rules[index] = defaultRule(value); }))));
+      appendRuleFields(group, child, choices, readers, mutate, depth + 1);
+      section.append(group);
+    });
+    if (rule.rules.length < 20) section.append(button("+ Add sub-rule", () => mutate(() => {
+      rule.rules.push(defaultRule("exact"));
+    })));
+  } else if (method === "choice") {
     const options = Object.keys(choices || {}).sort().map((label) => [label, label]);
     section.append(field("Correct choice", select([["", "Choose a label"], ...options],
       options.some(([label]) => label === rule.expected) ? rule.expected : "",
       (label) => { rule.expected = label; })));
-  } else if (["exact", "contains", "excludes"].includes(method) && typeof rule.expected === "string") {
-    section.append(field("Expected answer", input(rule.expected, (value) => { rule.expected = value; })));
+    appendExtraction(section, rule, "prefix", "Choice label at start of reply");
+  } else if (["exact", "contains", "excludes"].includes(method)) {
+    const values = Array.isArray(rule.expected) ? rule.expected : [rule.expected];
+    values.forEach((value, index) => {
+      const row = element("div", undefined, "choice-row");
+      row.append(field(values.length === 1 ? "Expected answer" : `Expected text ${index + 1}`,
+        input(value, (text) => {
+          values[index] = text;
+          rule.expected = values.length === 1 ? text : values;
+        }, { rows: 2 })));
+      if (values.length > 1) row.append(button("×", () => mutate(() => {
+        values.splice(index, 1);
+        rule.expected = values;
+      }), "icon-btn", `Remove expected text ${index + 1}`));
+      section.append(row);
+    });
+    if (values.length < 50) section.append(button("+ Add expected text", () => mutate(() => {
+      rule.expected = [...values, ""];
+    }), "text-button"));
   } else if (method === "numeric") {
     section.append(field("Expected number", input(rule.expected, (value) => {
       rule.expected = value === "" ? null : Number(value);
@@ -194,36 +265,50 @@ function appendRuleFields(section, owner, choices, readers) {
       if (value === "") delete rule.tolerance;
       else rule.tolerance = Number(value);
     }, { type: "number" })));
+    appendExtraction(section, rule, "last_number", "Last number in reply");
   } else if (["judge", "manual"].includes(method)) {
     section.append(field("Rubric", input(rule.rubric, (value) => { rule.rubric = value; }, { rows: 2 })));
-    if (method === "judge") section.append(field("Pass threshold (0–1)", input(rule.threshold ?? 0.5, (value) => {
-      if (value === "") delete rule.threshold;
-      else rule.threshold = Number(value);
-    }, { type: "number" })));
+    appendThreshold(section, rule, method === "judge" ? 0.5 : 1);
+    if (method === "judge") section.append(field("Reference answer (optional)", input(rule.expected, (value) => {
+      if (value.trim()) rule.expected = value;
+      else delete rule.expected;
+    }, { rows: 2 })));
   } else {
     const source = [];
-    section.append(jsonControl("Evaluation rule (JSON)", rule, source));
-    readers.push(() => {
-      const value = source[0]();
-      if (!value || !methods.some(([method]) => method === value.method)) {
-        throw new Error("Evaluation rule JSON needs a supported method");
-      }
-      owner.evaluate = value;
-    });
+    section.append(jsonControl("Expected JSON", rule.expected, source));
+    readers.push(() => { rule.expected = source[0](); });
   }
+}
+
+function ruleMethods(choices, depth) {
+  return methods.filter(([method]) => (method !== "choice" || choices) &&
+    (depth < 3 || !["all", "any"].includes(method)));
+}
+
+function appendThreshold(section, rule, fallback) {
+  section.append(field("Pass threshold (0–1)", input(rule.threshold ?? fallback, (value) => {
+    if (value === "") delete rule.threshold;
+    else rule.threshold = Number(value);
+  }, { type: "number" })));
+}
+
+function appendExtraction(section, rule, mode, label) {
+  section.append(field("Answer extraction", select([["", "Match the whole answer"], [mode, label]], rule.extract || "",
+    (value) => {
+      if (value) rule.extract = value;
+      else delete rule.extract;
+    })));
 }
 
 function caseEditor(index) {
   const existing = benchmark.cases[index];
-  const kind = benchmark.type === "categorized" || benchmark.type === "mixed" ? "questions" : benchmark.type;
+  const kind = "questions";
   let nextId = benchmark.cases.length + 1;
   while (benchmark.cases.some((item) => item.id === `case-${nextId}`)) nextId += 1;
   const draft = existing ? structuredClone(existing) : {
-    id: `case-${nextId}`, category: benchmark.type === "categorized" ? "plain" : "",
-    ...(benchmark.type === "mixed" ? { kind } : {}),
-    turns: [kind === "task" ? { prompt: "" } : { prompt: "", evaluate: defaultRule("exact") }],
+    id: `case-${nextId}`, kind,
+    turns: [{ prompt: "", evaluate: defaultRule("exact") }],
   };
-  if (!existing && kind === "conversation") draft.turns.push({ prompt: "" });
   const ruleReaders = [];
   const container = $("editor-fields");
 
@@ -269,16 +354,17 @@ function caseEditor(index) {
       row.append(element("h3", `Checkpoint ${index + 1}`),
         button("Remove", () => mutate(() => { checks.splice(index, 1); }), "text-button", `Remove checkpoint ${index + 1}`));
       const targetChoices = check.target === "final" ? draft.turns.at(-1).choices : undefined;
-      const offeredMethods = methods.filter(([method]) => method !== "choice" || targetChoices || check.evaluate.method === "choice");
+      const offeredMethods = ruleMethods(targetChoices || check.evaluate.method === "choice", 0);
       section.append(
         row,
         field("Checkpoint name", input(check.name, (value) => { check.name = value; })),
+        field("Checkpoint weight", input(check.weight ?? 1, (value) => { check.weight = Number(value); }, { type: "number" })),
         field("Check against", select([["final", "Final reply"], ["transcript", "All assistant replies"]],
           check.target, (value) => mutate(() => { check.target = value; }))),
         field("Evaluation method", select(offeredMethods, check.evaluate.method,
           (value) => mutate(() => { check.evaluate = defaultRule(value); }))),
       );
-      appendRuleFields(section, check, targetChoices, ruleReaders);
+      appendRuleFields(section, check.evaluate, targetChoices, ruleReaders, mutate);
       group.append(section);
     });
     container.append(group);
@@ -288,19 +374,17 @@ function caseEditor(index) {
     container.replaceChildren();
     ruleReaders.length = 0;
     const activeKind = draft.kind || kind;
-    if (benchmark.type === "mixed") {
-      container.append(field("Case type", select(
-        [["questions", "Question"], ["conversation", "Conversation"], ["task", "Task"]],
-        activeKind, (value) => mutate(() => {
-          draft.kind = value;
-          if (value === "conversation" && draft.turns.length === 1) draft.turns.push({ prompt: "" });
-          const first = draft.turns[0];
-          if (value === "task" && !existing && first.evaluate?.method === "exact" && first.evaluate.expected === "") {
-            delete first.evaluate;
-          }
-        }),
-      )));
-    }
+    container.append(field("Case type", select(
+      [["questions", "Question"], ["conversation", "Conversation"], ["task", "Task"]],
+      activeKind, (value) => mutate(() => {
+        draft.kind = value;
+        if (value === "conversation" && draft.turns.length === 1) draft.turns.push({ prompt: "" });
+        const first = draft.turns[0];
+        if (value === "task" && !existing && first.evaluate?.method === "exact" && first.evaluate.expected === "") {
+          delete first.evaluate;
+        }
+      }),
+    )));
     container.append(
       field("Case ID", input(draft.id, (value) => { draft.id = value; })),
       field("Category", input(draft.category, (value) => { draft.category = value; }, { placeholder: "uncategorized" })),
@@ -334,7 +418,7 @@ function caseEditor(index) {
           if (value === "choice" && !turn.choices) turn.choices = { A: "", B: "" };
         }))));
       appendChoices(section, turn);
-      if (method) appendRuleFields(section, turn, turn.choices, ruleReaders);
+      if (method) appendRuleFields(section, turn.evaluate, turn.choices, ruleReaders, mutate);
       container.append(section);
     });
     if (activeKind !== "questions" && draft.turns.length < 20) {
@@ -364,31 +448,81 @@ function caseEditor(index) {
     const candidate = structuredClone(draft);
     if ((candidate.kind || kind) !== "task" || !candidate.checks?.length) delete candidate.checks;
     for (const key of ["category", "system_prompt"]) if (!candidate[key]?.trim()) delete candidate[key];
-    await api("/v1/benchmarks/validate", "POST", { version: 1, type: benchmark.type, name: "Case check", cases: [candidate] });
+    await api("/v1/benchmarks/validate", "POST", { version: 1, type: "suite", require_categories: $("require-categories").checked, name: "Case check", cases: [candidate] });
     if (benchmark.cases.some((item, i) => i !== index && item.id === candidate.id)) throw new Error("Case ID already exists");
     if (existing) benchmark.cases[index] = candidate;
     else benchmark.cases.push(candidate);
-    renderCases();
-    renderModels();
+    refreshCases();
   });
+}
+
+function uniqueCaseId(seed) {
+  const used = new Set(benchmark.cases.map(({ id }) => id));
+  if (!used.has(seed)) return seed;
+  for (let i = 2; ; i += 1) {
+    const suffix = `-${i}`;
+    const candidate = seed.slice(0, 80 - suffix.length) + suffix;
+    if (!used.has(candidate)) return candidate;
+  }
+}
+
+function refreshCases() {
+  renderCases();
+  renderModels();
+  scheduleDraft();
 }
 
 function renderCases() {
   $("case-count").textContent = benchmark.cases.length;
-  $("cases").replaceChildren();
+  const list = $("cases");
+  list.replaceChildren();
+  const categories = $("case-category");
+  const selected = categories.value;
+  categories.replaceChildren(new Option("All categories", ""));
+  const names = [...new Set(benchmark.cases.map((item) => item.category || "uncategorized"))].sort();
+  for (const name of names) categories.append(new Option(name, name));
+  categories.value = names.includes(selected) ? selected : "";
+  const query = $("case-search").value.trim().toLowerCase();
   benchmark.cases.forEach((item, index) => {
+    const category = item.category || "uncategorized";
+    if (categories.value && category !== categories.value) return;
+    const searchText = [item.id, category, ...item.turns.map((turn) => turn.prompt ?? turn.follow_up)].join(" ");
+    if (!searchText.toLowerCase().includes(query)) return;
     const row = element("div", undefined, "case-row");
     const body = element("div", undefined, "case-text");
-    body.append(element("strong", item.turns[0].prompt), element("small", `${item.id} · ${item.category || "uncategorized"} · ${item.turns.length} turn${item.turns.length === 1 ? "" : "s"}`));
-    const method = item.checks ? "checkpoints" : item.turns[0].evaluate?.method || "conversation";
-    row.append(element("span", "▤", "case-code"), body, element("span", method, "badge"),
+    body.append(element("strong", item.turns[0].prompt), element("small", `${item.id} · ${category} · ${item.turns.length} turn${item.turns.length === 1 ? "" : "s"}`));
+    const evaluations = [...item.turns, ...(item.checks || [])].map((part) => part.evaluate?.method).filter(Boolean);
+    const badge = element("span", [...new Set(evaluations)].join(" · "), "badge case-method");
+    badge.title = badge.textContent;
+    const controls = element("div", undefined, "case-actions");
+    controls.append(
       button("Edit", () => caseEditor(index), "btn btn-small", `Edit ${item.id}`),
+      button("⧉", () => {
+        if (benchmark.cases.length >= 500) return show("A suite supports up to 500 cases.", true);
+        const duplicate = structuredClone(item);
+        duplicate.id = uniqueCaseId(item.id);
+        benchmark.cases.splice(index + 1, 0, duplicate);
+        refreshCases();
+      }, "icon-btn", `Duplicate ${item.id}`),
+    );
+    for (const [direction, step, symbol] of [["up", -1, "↑"], ["down", 1, "↓"]]) {
+      const move = button(symbol, () => {
+        const target = index + step;
+        [benchmark.cases[index], benchmark.cases[target]] = [benchmark.cases[target], benchmark.cases[index]];
+        refreshCases();
+      }, "icon-btn", `Move ${item.id} ${direction}`);
+      move.disabled = index + step < 0 || index + step >= benchmark.cases.length;
+      controls.append(move);
+    }
+    controls.append(
       button("×", () => {
-        if (confirm(`Remove case ${item.id}?`)) { benchmark.cases.splice(index, 1); renderCases(); renderModels(); }
+        if (confirm(`Remove case ${item.id}?`)) { benchmark.cases.splice(index, 1); refreshCases(); }
       }, "icon-btn", `Remove ${item.id}`));
-    $("cases").append(row);
+    row.append(body, badge, controls);
+    list.append(row);
   });
-  if (!benchmark.cases.length) $("cases").append(element("p", "Add a case to start your benchmark.", "empty"));
+  if (!list.children.length) list.append(element("p",
+    benchmark.cases.length ? "No cases match these filters." : "Add a case to start your benchmark.", "empty"));
 }
 
 function renderFormulas() {
@@ -396,9 +530,9 @@ function renderFormulas() {
   formulas.forEach(([name, expression], index) => {
     const row = element("div", undefined, "formula");
     row.append(
-      field("Name", input(name, (value) => { formulas[index][0] = value; }, { placeholder: "readiness" })),
-      field("Expression", input(expression, (value) => { formulas[index][1] = value; }, { placeholder: "100 * weighted_score" })),
-      button("×", () => { formulas.splice(index, 1); renderFormulas(); }, "icon-btn", "Remove formula"),
+      field("Name", input(name, (value) => { formulas[index][0] = value; scheduleDraft(); }, { placeholder: "readiness" })),
+      field("Expression", input(expression, (value) => { formulas[index][1] = value; scheduleDraft(); }, { placeholder: "100 * weighted_score" })),
+      button("×", () => { formulas.splice(index, 1); renderFormulas(); scheduleDraft(); }, "icon-btn", "Remove formula"),
     );
     $("formulas").append(row);
   });
@@ -447,8 +581,25 @@ function modelEditor(existing, commit, title = "Configure model") {
         }, { type: "number" })));
       }
     }
+    const message = element("p");
+    message.setAttribute("role", "status");
+    const test = button("Test model", async () => {
+      test.disabled = true;
+      message.textContent = "Testing connection…";
+      try {
+        const result = await api("/v1/models/test", "POST", readModel());
+        message.textContent = `Connection OK · ${decimal(result.latency_ms, 0)} ms`;
+      } catch (error) {
+        message.textContent = error.message;
+      } finally {
+        test.disabled = false;
+      }
+    });
+    const actions = element("div", undefined, "model-test");
+    actions.append(test, message);
+    container.append(actions);
   }
-  modal(title, "Use the model ID and credentials from your provider.", draw, () => {
+  function readModel() {
     const model = { id: draft.id.trim(), provider: draft.provider };
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(model.id)) throw new Error("Use an alias made of letters, digits, dots, underscores or hyphens");
     if (draft.provider === "replay") {
@@ -467,7 +618,10 @@ function modelEditor(existing, commit, title = "Configure model") {
         model.base_url = draft.base_url.trim();
       }
     }
-    commit(model);
+    return model;
+  }
+  modal(title, "Use the model ID and credentials from your provider.", draw, () => {
+    commit(readModel());
     renderModels();
   });
 }
@@ -510,11 +664,16 @@ function render() {
   list.replaceChildren();
   for (const [key, [icon, title, subtitle]] of Object.entries(types)) {
     const tile = button("", handle(async () => {
-      if (key === benchmark.type) return;
-      if (benchmark.cases.length && !confirm("Replace the current definition with this template?")) return;
-      load(await api(`/v1/templates/${key}`));
+      const starter = asSuite(await api(`/v1/templates/${key}`));
+      if (benchmark.cases.length + starter.cases.length > 500) throw new Error("A suite supports up to 500 cases.");
+      for (const item of starter.cases) {
+        item.id = uniqueCaseId(item.id);
+        if ($("require-categories").checked && !item.category) item.category = "uncategorized";
+        benchmark.cases.push(item);
+      }
+      refreshCases();
+      show(`Added ${starter.cases.length} starter cases.`);
     }), "type-tile");
-    tile.setAttribute("aria-pressed", String(benchmark.type === key));
     const glyph = element("span", icon, "type-icon");
     glyph.setAttribute("aria-hidden", "true");
     tile.append(glyph, element("strong", title), element("small", subtitle));
@@ -547,7 +706,12 @@ function table(labels, entries) {
   const body = element("tbody");
   entries.forEach((entry) => {
     const row = element("tr");
-    entry.forEach((value) => row.append(element("td", String(value))));
+    entry.forEach((value) => {
+      const cell = element("td");
+      if (value instanceof Node) cell.append(value);
+      else cell.textContent = String(value);
+      row.append(cell);
+    });
     body.append(row);
   });
   node.append(head, body);
@@ -571,19 +735,46 @@ function manualGrades(grades) {
   return grades.flatMap((grade) => grade.method === "manual" ? [grade] : manualGrades(grade.rules || []));
 }
 
+function rowKey(row) {
+  return JSON.stringify([row.case_id, row.repetition]);
+}
+
+function gradeResult(grade) {
+  const group = element("div", undefined, "grade-result");
+  const title = element("div", undefined, "grade-title");
+  title.append(element("strong", grade.label || methods.find(([name]) => name === grade.method)?.[1] || grade.method),
+    element("span", grade.status, `badge ${grade.status}`));
+  if (grade.score != null) title.append(element("small", percent(grade.score)));
+  group.append(title);
+  if (Object.hasOwn(grade, "expected")) {
+    const expected = typeof grade.expected === "string" ? grade.expected : JSON.stringify(grade.expected, null, 2);
+    group.append(element("strong", "Expected"), element("pre", expected));
+  }
+  if (grade.rubric) group.append(element("p", grade.rubric));
+  if (grade.reason) group.append(element("p", grade.reason, "judge-reason"));
+  if (grade.note) group.append(element("p", `Review note: ${grade.note}`));
+  for (const child of grade.rules || []) group.append(gradeResult(child));
+  return group;
+}
+
+function trialContents(row, container) {
+  if (row.error) container.append(element("p", row.error));
+  for (const turn of row.transcript || []) {
+    container.append(element("strong", turn.source === "generated" ? "Generated prompt" : "Prompt"),
+      element("pre", turn.prompt), element("strong", "Reply"), element("pre", turn.answer ?? "—"));
+  }
+  for (const grade of row.grades) container.append(gradeResult(grade));
+}
+
 function caseResult(model, row) {
   const details = element("details", undefined, "report-case");
+  details.dataset.trial = JSON.stringify([model.id, rowKey(row)]);
   const summary = element("summary");
   summary.append(document.createTextNode(`${row.case_id} · ${row.category} · Trial ${row.repetition} · `),
     element("span", row.status, row.status === "error" ? "error-status" : row.status));
   details.append(summary);
-  if (row.error) details.append(element("p", row.error));
-  if (row.transcript?.length) {
-    const chat = row.transcript.map((turn) => `Prompt (${turn.source})\n${turn.prompt}\n\nReply\n${turn.answer ?? "—"}`).join("\n\n");
-    details.append(element("pre", chat));
-  }
-  if (row.grades.length) details.append(element("pre", JSON.stringify(row.grades, null, 2)));
-  if (["error", "cancelled"].includes(row.status)) return details;
+  trialContents(row, details);
+  if (!jobId || ["error", "cancelled"].includes(row.status)) return details;
   for (const grade of manualGrades(row.grades)) {
     const line = element("div", undefined, "review-line");
     line.append(element("p", grade.rubric));
@@ -592,13 +783,18 @@ function caseResult(model, row) {
     score.max = "1";
     score.step = "any";
     score.required = true;
-    line.append(field("Manual score", score), button("Save rating", handle(async () => {
+    const note = input(grade.note, () => {}, { rows: 2 });
+    note.maxLength = 2000;
+    line.append(field("Review note", note), field("Manual score", score), button("Save rating", handle(async () => {
       if (!score.reportValidity()) return;
-      const report = await api(`/v1/runs/${jobId}/reviews`, "POST", {
+      const runId = jobId;
+      const report = await api(`/v1/runs/${runId}/reviews`, "POST", {
         ratings: [{ model: model.id, case_id: row.case_id, repetition: row.repetition,
-          review_key: grade.review_key, score: Number(score.value) }],
+          review_key: grade.review_key, score: Number(score.value),
+          ...(note.value.trim() ? { note: note.value } : {}) }],
       });
-      renderReport(report);
+      if (jobId !== runId) return;
+      renderReport(report, true);
       show("Rating saved and scores recalculated.");
     })));
     details.append(line);
@@ -606,14 +802,58 @@ function caseResult(model, row) {
   return details;
 }
 
-function renderReport(report) {
+function caseMatrix(report) {
+  const box = panel("Case × model", "Select a trial to compare replies and grades side by side.");
+  const inspection = element("div", undefined, "matrix-inspection");
+  const trials = new Map();
+  report.models.forEach((model, index) => {
+    for (const row of model.cases) {
+      const key = rowKey(row);
+      if (!trials.has(key)) trials.set(key, Array(report.models.length).fill(null));
+      trials.get(key)[index] = row;
+    }
+  });
+  const entries = [...trials.values()].map((rows) => {
+    const { case_id, repetition } = rows.find(Boolean);
+    const label = `${case_id} · Trial ${repetition}`;
+    const open = button(label, () => {
+      inspection.replaceChildren(element("h3", label));
+      const grid = element("div", undefined, "matrix-columns");
+      rows.forEach((row, index) => {
+        const column = element("section", undefined, "matrix-column");
+        column.append(element("h3", report.models[index].id));
+        if (row) trialContents(row, column);
+        else column.append(element("p", "Trial unavailable."));
+        grid.append(column);
+      });
+      inspection.append(grid);
+      inspection.hidden = false;
+      inspection.focus();
+      inspection.scrollIntoView({ block: "nearest" });
+    }, "text-button");
+    return [open, ...rows.map((row) => row ? `${row.status} · ${percent(row.score)}` : "—")];
+  });
+  inspection.hidden = true;
+  inspection.tabIndex = -1;
+  box.append(table(["Trial", ...report.models.map(({ id }) => id)], entries), inspection);
+  return box;
+}
+
+function renderReport(report, preserve = false) {
   const output = $("report");
   const actions = element("div", undefined, "actions");
-  for (const [suffix, label] of [["", "Download JSON"], [".csv", "Download CSV"]]) {
-    const link = element("a", label, "btn btn-small");
-    link.href = `/v1/runs/${jobId}/report${suffix}`;
-    link.download = "";
-    actions.append(link);
+  const position = window.scrollY;
+  const expanded = new Set(preserve ? [...output.querySelectorAll("details[open][data-trial]")].map((node) => node.dataset.trial) : []);
+  const filters = new Map(preserve ? [...output.querySelectorAll("select[data-model]")].map((node) => [node.dataset.model, node.value]) : []);
+  if (jobId) {
+    for (const [suffix, label] of [["", "Download JSON"], [".csv", "Download CSV"]]) {
+      const link = element("a", label, "btn btn-small");
+      link.href = `/v1/runs/${jobId}/report${suffix}`;
+      link.download = "";
+      actions.append(link);
+    }
+  } else {
+    actions.append(button("Download JSON", () => download("benchmark.report.json", report)));
   }
   output.replaceChildren(panel(report.benchmark.name, `${report.models.length} model(s) · ${decimal(report.wall_seconds)} seconds`, actions));
   const summary = element("div", undefined, "report-grid");
@@ -649,22 +889,29 @@ function renderReport(report) {
     Object.entries(model.metrics.usage).filter(([, values]) => values.calls).map(([role, values]) =>
       [model.id, role, values.calls, values.retries, values.input_tokens ?? "—", values.output_tokens ?? "—"]))));
   output.append(usage);
+  if (report.models.length > 1) output.append(caseMatrix(report));
   for (const model of report.models) {
     const cases = panel(`${model.id} case results`, `${model.metrics.review_pending} pending manual review · ${model.metrics.cancelled} cancelled`);
     const filter = select([["all", "All statuses"], ...["pass", "fail", "error", "review", "cancelled"].map((name) => [name, name])],
-      "all", (value) => display(value));
+      filters.get(model.id) || "all", (value) => display(value));
+    filter.dataset.model = model.id;
     const list = element("div");
     function display(value) {
       list.replaceChildren();
       const rows = model.cases.filter((row) => value === "all" || row.status === value);
-      for (const row of rows) list.append(caseResult(model, row));
+      for (const row of rows) {
+        const details = caseResult(model, row);
+        details.open = expanded.has(details.dataset.trial);
+        list.append(details);
+      }
       if (!rows.length) list.append(element("p", "No cases match this status.", "report-case"));
     }
     cases.firstChild.append(field("Status", filter));
     cases.append(list);
-    display("all");
+    display(filter.value);
     output.append(cases);
   }
+  if (preserve) window.scrollTo(0, position);
 }
 
 function download(name, data) {
@@ -727,6 +974,42 @@ function initialize() {
   });
   $("builder-tab").onclick = () => tab("builder");
   $("results-tab").onclick = () => tab("results");
+  $("new-suite").onclick = () => {
+    if (!confirm("Replace the current benchmark draft with an empty suite?")) return;
+    load(emptySuite);
+    scheduleDraft();
+    tab("builder");
+  };
+  $("load-report").onclick = () => $("report-file").click();
+  $("report-file").onchange = handle(async () => {
+    const file = $("report-file").files[0];
+    $("report-file").value = "";
+    if (!file) return;
+    if (active) throw new Error("Wait for the current run to finish before loading a report.");
+    if (file.size > 64 * 1024 * 1024) throw new Error("Saved reports must be at most 64 MiB.");
+    const report = JSON.parse(await file.text());
+    if (active) throw new Error("Wait for the current run to finish before loading a report.");
+    if (report?.report_version !== 1 || typeof report.benchmark?.name !== "string" ||
+      !Array.isArray(report.comparisons) || !Array.isArray(report.models) || !report.models.length ||
+      report.models.some((model) => !model || typeof model.id !== "string" || !model.metrics?.usage ||
+        !model.categories || !model.scores || !Array.isArray(model.cases) ||
+        model.cases.some((row) => !row || !Array.isArray(row.grades)))) {
+      throw new Error("Select a version 1 BenchBuilder report.");
+    }
+    const previousId = jobId;
+    jobId = null;
+    try {
+      renderReport(report);
+    } catch {
+      jobId = previousId;
+      throw new Error("The saved report contains invalid results.");
+    }
+    show("Saved report loaded.");
+  });
+  for (const id of ["name", "description", "system", "require-categories"]) $(id).oninput = scheduleDraft;
+  $("case-search").oninput = renderCases;
+  $("case-category").onchange = renderCases;
+  addEventListener("pagehide", saveDraft);
   $("import").onclick = () => $("upload").click();
   $("upload").onchange = handle(async () => {
     const file = $("upload").files[0];
@@ -736,12 +1019,13 @@ function initialize() {
     const source = await file.text();
     if (file.name.toLowerCase().endsWith(".csv")) {
       const data = await api("/v1/benchmarks/import-csv", "POST", {
-        csv: source, name: file.name.slice(0, -4), categorized: benchmark.type === "categorized",
+        csv: source, name: file.name.slice(0, -4), require_categories: $("require-categories").checked,
       });
       load(data);
     } else {
       await importDefinition(JSON.parse(source));
     }
+    scheduleDraft();
     tab("builder");
     show("Benchmark imported.");
   });
@@ -750,9 +1034,15 @@ function initialize() {
     await api("/v1/benchmarks/validate", "POST", data);
     download("benchmark.json", data);
   });
-  $("edit-json").onclick = handle(() => jsonEditor("Benchmark JSON", "Edit the version 1 benchmark definition.", definition(), importDefinition));
-  $("add-case").onclick = () => caseEditor(benchmark.cases.length);
-  $("add-score").onclick = () => { formulas.push(["", ""]); renderFormulas(); };
+  $("edit-json").onclick = handle(() => jsonEditor("Benchmark JSON", "Edit the version 1 benchmark definition.", definition(), async (data) => {
+    await importDefinition(data);
+    scheduleDraft();
+  }));
+  $("add-case").onclick = () => {
+    if (benchmark.cases.length >= 500) return show("A suite supports up to 500 cases.", true);
+    caseEditor(benchmark.cases.length);
+  };
+  $("add-score").onclick = () => { formulas.push(["", ""]); renderFormulas(); scheduleDraft(); };
   $("add-model").onclick = () => modelEditor(null, (model) => {
     if (models.some((entry) => entry.id === model.id)) throw new Error("Model alias already exists");
     models.push(model);
@@ -776,14 +1066,25 @@ function initialize() {
     $("concurrency").value = 4;
     $("transcripts").checked = true;
     load(sample.benchmark);
+    scheduleDraft();
     show("Offline demo loaded. Run it to compare two replay models.");
   });
 }
 
 handle(async () => {
-  const [schema, sample] = await Promise.all([api("/v1"), api("/v1/templates/mixed")]);
+  const schema = await api("/v1");
   $("metric-list").textContent = schema.score_metrics.join(" · ");
-  load(sample);
+  let saved;
+  try {
+    saved = JSON.parse(localStorage.getItem(draftKey));
+  } catch {
+    // Fall back to the starter suite when storage is unavailable.
+  }
+  if (saved?.benchmark?.type === "suite" && Array.isArray(saved.benchmark.cases) && Array.isArray(saved.formulas)) {
+    load(saved.benchmark, saved.formulas);
+  } else {
+    load(emptySuite);
+  }
   initialize();
   tab("builder");
 })();

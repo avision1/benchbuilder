@@ -8,11 +8,12 @@ JSON requests need `Content-Type: application/json` and may be up to 8 MiB. Erro
 
 | Method and path | Body or result |
 | --- | --- |
-| `GET /v1` | Supported types, evaluators, providers, and formula metric names |
-| `GET /v1/templates/{type}` | Editable benchmark definition |
+| `GET /v1` | Suite and legacy types, starter templates, evaluators, providers, and formula metrics |
+| `GET /v1/templates/{name}` | Editable suite from a named starter template |
 | `GET /v1/templates/demo` | Complete offline run request with two replay models |
 | `POST /v1/benchmarks/validate` | Benchmark definition in, validation summary with required auxiliary roles out |
 | `POST /v1/benchmarks/import-csv` | CSV text and name in, validated question benchmark out |
+| `POST /v1/models/test` | One HTTP model configuration in, `ok` and round-trip `latency_ms` out. Sends a short test prompt with up to 16 output tokens and no retries. Provider failures return 502. |
 | `POST /v1/runs` | Run request in, HTTP 202 and run status out |
 | `GET /v1/runs/{id}` | `id`, `status`, `completed`, `total`, and an error if the run itself failed |
 | `DELETE /v1/runs/{id}` | Request cancellation. Active HTTP calls may finish first. Cancelled cases and completed work remain in the report. |
@@ -39,7 +40,8 @@ curl -fsS "$base/v1/runs/$run_id/report.csv" -o results.csv
   "version": 1,
   "name": "Readiness evaluation",
   "description": "Check accuracy and context retention",
-  "type": "mixed",
+  "type": "suite",
+  "require_categories": true,
   "system_prompt": "Answer concisely.",
   "cases": [
     {
@@ -73,28 +75,32 @@ curl -fsS "$base/v1/runs/$run_id/report.csv" -o results.csv
 
 | Object | Fields |
 | --- | --- |
-| Benchmark | Required `version` (integer 1), `name`, `type`, and `cases` (1–500). Optional `description`, `system_prompt`, and `scores` (up to 20 named expressions). |
-| Case | Required unique `id` and `turns`. A `mixed` case requires `kind` of `questions`, `conversation`, or `task`. A `categorized` case requires a `category`. Optional `category` defaults to `uncategorized`. Optional `weight` defaults to 1. A case `system_prompt` overrides the benchmark prompt. Task cases may define `checks`. |
+| Benchmark | Required `version` (integer 1), `name`, `type` (`suite`), and `cases` (1–500). Optional `description`, `system_prompt`, `scores` (up to 20 named expressions), and `require_categories` (boolean, default false). |
+| Case | Required unique `id` and `turns`. The optional `kind` is `questions` (default), `conversation`, or `task`. Category labels default to `uncategorized` and are required when `require_categories` is true. Optional `weight` defaults to 1. A case `system_prompt` overrides the benchmark prompt. Task cases may define `checks`. |
 | Turn | Supply exactly one of `prompt` or `follow_up`. The first turn must use `prompt`. Optional `choices` maps 2–26 uppercase single-letter labels to their display text. Optional `evaluate` grades the reply. |
-| Check | Required `name`, `target`, and `evaluate`. The target `final` is the final assistant reply. The target `transcript` joins all assistant replies with newlines. A judge additionally receives the structured conversation through the evaluated turn or checkpoint. |
+| Check | Required `name`, `target`, and `evaluate`, with optional positive `weight` (default 1). The target `final` is the final assistant reply. The target `transcript` joins all assistant replies with newlines. A judge additionally receives the structured conversation through the evaluated turn or checkpoint. |
 
-Question and categorized cases have one turn. Conversation cases have 2–20 turns. Task cases have 1–20 turns and up to 30 checkpoints. Each case needs at least one graded turn or checkpoint. Identifiers for cases, models, and score formulas use up to 80 ASCII letters, digits, dots, underscores, or hyphens and begin with a letter or digit. Category labels can contain spaces and punctuation and preserve case. Unknown fields and duplicate JSON keys are rejected by the API and CLI.
+Question cases have one turn. Conversation cases have 2–20 turns. Task cases have 1–20 turns and up to 30 checkpoints. Each case needs at least one graded turn or checkpoint. Identifiers for cases, models, and score formulas use up to 80 ASCII letters, digits, dots, underscores, or hyphens and begin with a letter or digit. Category labels can contain spaces and punctuation and preserve case. Unknown fields and duplicate JSON keys are rejected by the API and CLI.
+
+Legacy version 1 definitions with `questions`, `categorized`, `conversation`, `task`, and `mixed` types still use their original validation rules. The browser converts them to a suite on import and preserves the category requirement of legacy categorized definitions.
 
 ### Evaluators
 
 | `method` | Fields and behavior |
 | --- | --- |
 | `exact` | `expected` string or list of acceptable strings. Comparison normalizes Unicode, case, and whitespace. |
-| `choice` | `expected` choice label. Accepts a bare letter, `(A)`, `A.`, or `A)`, with optional surrounding whitespace. |
+| `choice` | `expected` choice label. Accepts a bare letter, `(A)`, `A.`, or `A)`, with optional surrounding whitespace. Set `extract: "prefix"` to also accept a leading answer label such as `Answer: B. 23`. |
 | `contains` | `expected` string or list of required substrings. Every normalized substring must occur. |
 | `excludes` | `expected` string or list of prohibited substrings. Every normalized substring must be absent. |
-| `numeric` | Numeric `expected` and optional absolute `tolerance`, default 0. The reply must parse as a finite number. |
+| `numeric` | Numeric `expected` and optional absolute `tolerance`, default 0. The reply must parse as a finite number. Set `extract: "last_number"` to use the last decimal or scientific-notation number in the reply. Extraction treats currency and percent symbols as surrounding text. |
 | `json` | Any JSON `expected` value. Compares the complete parsed response, also accepting a fenced JSON block. Array order matters. Object key order does not. |
-| `judge` | `rubric` and optional `threshold` from 0 to 1, default 0.5. The configured judge returns a JSON number `score` from 0 to 1 and a string `reason`. |
-| `manual` | `rubric`. The case remains pending until its manual rules have scores. Full credit passes a standalone manual rule. |
+| `json_subset` | `expected` object whose keys and values must recursively match. Replies may include additional object keys. Arrays retain their exact length and order. |
+| `judge` | `rubric`, optional reference answer in `expected`, and optional `threshold` from 0 to 1, default 0.5. The judge returns a JSON number `score` from 0 to 1 and a string `reason`. One malformed reply triggers one extra judge call. |
+| `manual` | `rubric` and optional `threshold` from 0 to 1, default 1. The case remains pending until its manual rules have scores. |
 | `all` | `rules` array and optional `threshold`, default 1. Scores are the arithmetic mean of contained rules. Nested rules can combine automated and manual grading. |
+| `any` | `rules` array and optional `threshold`, default 1. The highest child score determines the result once all children have scores. |
 
-A trial score is the mean of its top-level turn and checkpoint scores. A case passes when all its top-level grades meet their respective thresholds. Trial errors, cancellations, and pending reviews have null scores.
+A trial score is the weighted mean of its top-level turn and checkpoint scores. Turn grades have weight 1. A case passes when all its top-level grades meet their respective thresholds. Trial errors, cancellations, and pending reviews have null scores.
 
 ### Generated follow-ups and task checkpoints
 
@@ -112,9 +118,10 @@ Supply `follow_up_model` in the run request for generated prompts and `judge` fo
 ```json
 {
   "id": "status-export",
+  "kind": "task",
   "turns": [{"prompt": "Return JSON with a status key set to ready."}],
   "checks": [
-    {"name": "JSON deliverable", "target": "final", "evaluate": {"method": "json", "expected": {"status": "ready"}}},
+    {"name": "JSON deliverable", "target": "final", "weight": 2, "evaluate": {"method": "json_subset", "expected": {"status": "ready"}}},
     {"name": "Status present", "target": "transcript", "evaluate": {"method": "contains", "expected": "ready"}}
   ]
 }
@@ -158,6 +165,8 @@ Overall variables include `total`, `evaluated`, `passed`, `failed`, `errors`, `r
 
 Reports contain a version, timestamp, benchmark metadata and SHA-256 of the canonical benchmark JSON, model configuration summaries, auxiliary model roles, per-case grades, and paired comparisons. Token counts cover successful calls that returned usage fields. The report records how many calls reported each token count. Latency percentiles use nearest rank on successful target calls and include retry time on those calls. Paired mean deltas subtract the baseline score from the candidate score for each valid pair.
 
+Per-trial CSV exports include total target-call latency and the available input and output token totals. The browser can inspect downloaded JSON reports through **Load saved report**. Reviews can be applied to reopened reports with the CLI, and to active server reports through the browser or API.
+
 Find each manual grade's `review_key` in the JSON report. API requests wrap an array in `ratings`. The CLI takes the array file directly with `python -m benchbuilder review results.report.json ratings.json -o reviewed.report.json`.
 
 ```json
@@ -170,10 +179,10 @@ Find each manual grade's `review_key` in the JSON report. API requests wrap an a
 
 ## Bulk question import from CSV
 
-The web interface imports `.csv` files through `POST /v1/benchmarks/import-csv`. The request body is `{"name":"Questions","csv":"prompt,expected\nWhat is 2 + 2?,4\n","categorized":false}` and returns a validated benchmark definition. Select **Categorized** before importing in the browser to require a category for every row.
+The web interface imports `.csv` files through `POST /v1/benchmarks/import-csv`. The request body is `{"name":"Questions","csv":"prompt,expected\nWhat is 2 + 2?,4\n","require_categories":false}` and returns a validated suite. Select **Require a category on each case** before importing in the browser to require a label on every row. The legacy request field `categorized` remains an alias.
 
 ```bash
 python -m benchbuilder import-csv questions.csv --name "Geography" -o benchmark.json
 ```
 
-The first row needs `prompt` and `expected`. Optional columns are `id`, `category`, `method`, `choices`, `tolerance`, and `weight`. The default method is `exact`. A `judge` or `manual` row reads its rubric from `expected`. Use JSON values for numeric or JSON expectations, choices objects, weights, and tolerances. Use `--categorized` to require each row to have a category.
+The first row needs `prompt` and `expected`. Optional columns are `id`, `category`, `method`, `choices`, `tolerance`, and `weight`. The default method is `exact`. A `judge` or `manual` row reads its rubric from `expected`. Use JSON values for numeric or JSON expectations, choices objects, weights, and tolerances. Use `--require-categories` to require each row to have a category.

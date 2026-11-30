@@ -106,6 +106,19 @@ dialog::backdrop { background: #18132b66; }
 #editor-error { margin-top: 10px; color: var(--red); }
 .case-turn { display: grid; gap: 9px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
 .case-turn-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.case-filters { padding: 0 20px 12px; display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 8px; }
+.case-actions { display: flex; align-items: center; gap: 1px; }
+.case-method { max-width: 130px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rule-group { min-width: 0; display: grid; gap: 8px; padding: 9px; border-left: 2px solid var(--accent); background: var(--bg); }
+.model-test { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.report-tools { display: flex; justify-content: end; margin-bottom: 12px; }
+.matrix-inspection { padding: 0 18px 16px; }
+.matrix-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 10px; margin-top: 8px; }
+.matrix-column { min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 10px; overflow-wrap: anywhere; }
+.matrix-column pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.grade-result { border-left: 2px solid var(--border); padding: 6px 8px; margin: 6px 0; overflow-wrap: anywhere; }
+.grade-title { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.judge-reason { background: var(--bg); padding: 6px; }
 .choice-editor, .checkpoint-editor { display: grid; gap: 9px; min-width: 0; }
 .choice-editor { padding: 10px; border-radius: 7px; background: var(--bg); }
 .choice-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: end; }
