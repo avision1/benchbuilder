@@ -9,6 +9,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .costs import PRICE_KEYS
+
 from .schema import identifier, number, obj, require, strict_json, string
 
 PROVIDERS = ("openai", "openai-compatible", "anthropic", "replay")
@@ -57,7 +59,7 @@ def safe_error_code(response):
 
 
 def validate_model(config, path):
-    obj(config, path, "id provider model base_url api_key api_key_env timeout_seconds retries max_tokens temperature responses", ["id", "provider"])
+    obj(config, path, "id provider model base_url api_key api_key_env timeout_seconds retries max_tokens temperature responses " + " ".join(PRICE_KEYS), ["id", "provider"])
     identifier(config["id"], path + ".id")
     provider = config["provider"]
     require(provider in PROVIDERS, path, "unknown provider")
@@ -102,11 +104,16 @@ def validate_model(config, path):
         number(config["max_tokens"], path + ".max_tokens", 1, 128000, integer=True)
     if "temperature" in config:
         number(config["temperature"], path + ".temperature", 0, 1 if provider == "anthropic" else 2)
+    for key in PRICE_KEYS:
+        if key in config:
+            number(config[key], path + "." + key, 0, 1_000_000)
 
 
 class Model:
-    def __init__(self, config):
+    def __init__(self, config, *, base_id=None, variant=None):
         self.config = config
+        self.base_id = base_id
+        self.variant = variant
         self.provider = config["provider"]
         default_env = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}.get(self.provider)
         env_name = config.get("api_key_env", default_env)
@@ -118,7 +125,7 @@ class Model:
             raise ProviderError(f"{config['id']}: invalid provider credential format")
 
     def metadata(self):
-        return {key: self.config[key] for key in ("id", "provider", "model", "max_tokens", "temperature", "timeout_seconds", "retries") if key in self.config}
+        return {key: self.config[key] for key in ("id", "provider", "model", "max_tokens", "temperature", "timeout_seconds", "retries", *PRICE_KEYS) if key in self.config}
 
     def chat(self, messages, cancelled):
         if cancelled.is_set():

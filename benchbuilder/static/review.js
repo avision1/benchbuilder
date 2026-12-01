@@ -1,4 +1,4 @@
-import { $, element, button, input, field, percent, rowKey } from "./ui.js";
+import { $, element, button, input, field, percent, rowKey, modelLabel } from "./ui.js";
 
 export function manualGrades(grades) {
   return grades.flatMap((grade) => grade.method === "manual" ? [grade] : manualGrades(grade.rules || []));
@@ -39,7 +39,7 @@ export function openReviewQueue({ getReport, saveRating, trialContents }) {
     dialog.onkeydown = null;
     if (!entry) return;
     const { model, row, grade } = entry;
-    const heading = `${row.case_id} · Trial ${row.repetition}${blind.checked ? "" : ` · ${model.id}`}`;
+    const heading = `${row.case_id} · Trial ${row.repetition}${blind.checked ? "" : ` · ${modelLabel(model)}`}`;
     const responses = element("div", undefined, "report-case");
     trialContents({ ...row, grades: [] }, responses);
     const note = input(notes.get(key), (value) => notes.set(key, value), { rows: 2 });

@@ -9,15 +9,16 @@ import threading
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
 from datetime import datetime, timezone
 
 from .evaluation import combined_grade, evaluate, verdict
+from .costs import attach_run_cost, call_telemetry, cost_summary
 from .pairwise import run_pairwise
 from .providers import Model, ProviderError, validate_model
 from .repeat_stats import paired_case_test, repeat_reliability
 from .schema import compile_benchmark, items, number, obj, require, string, summarize_requirements
 from .scoring import ScoreError, score
+from .sweep import sweep_targets, variant_metadata
 
 MAX_TRIAL_WORKERS = 16
 MAX_MODEL_CONCURRENCY = 4
@@ -43,15 +44,19 @@ def prepare(request):
         if field in request:
             validate_model(request[field], field)
     options = request.get("options", {})
-    obj(options, "options", "repetitions concurrency model_concurrency include_transcripts")
+    obj(options, "options", "repetitions concurrency model_concurrency include_transcripts sweep")
     repetitions = options.get("repetitions", 1)
     number(repetitions, "options.repetitions", 1, 10, integer=True)
     number(options.get("concurrency", 4), "options.concurrency", 1, MAX_TRIAL_WORKERS, integer=True)
     number(options.get("model_concurrency", 2), "options.model_concurrency", 1, MAX_MODEL_CONCURRENCY, integer=True)
     require(type(options.get("include_transcripts", True)) is bool, "options.include_transcripts", "expected true or false")
     require(not required["manual"] or options.get("include_transcripts", True), "options.include_transcripts", "manual review requires transcripts")
-    require(len(benchmark["cases"]) * len(ids) * repetitions <= 5000, "run", "maximum of 5000 model/case trials")
-    targets = [Model(config) for config in request["models"]]
+    if "sweep" in options:
+        require("pairwise" not in benchmark, "options.sweep", "sweeps and pairwise grading require separate runs")
+        targets = sweep_targets(request["models"], options["sweep"])
+    else:
+        targets = [Model(config) for config in request["models"]]
+    require(len(benchmark["cases"]) * len(targets) * repetitions <= 5000, "run", "maximum of 5000 model/case trials")
     auxiliary = {}
     for role, field in (("judge", "judge"), ("follow_up", "follow_up_model")):
         if field in request:
@@ -85,7 +90,8 @@ def run_case(benchmark, case, target, auxiliary, repetition, cancelled, include_
     }
     if include_transcripts:
         result["transcript"] = transcript
-    system = case.get("system_prompt", benchmark.get("system_prompt"))
+    suite_prompt = (target.variant or {}).get("system_prompt", benchmark.get("system_prompt"))
+    system = case.get("system_prompt", suite_prompt)
     if system:
         messages.append({"role": "system", "content": system})
 
@@ -96,9 +102,7 @@ def run_case(benchmark, case, target, auxiliary, repetition, cancelled, include_
         except ProviderError:
             result["error_role"] = role
             raise
-        entry = asdict(reply)
-        entry.pop("text")
-        calls.append({"role": role, **entry})
+        calls.append({"role": role, **call_telemetry(model.config, reply)})
         return reply
 
     def grade(rule, key, label, question, answer, weight=1):
@@ -155,6 +159,7 @@ def metrics(rows):
     for role in ("target", "judge", "follow_up"):
         role_calls = [call for call in calls if call["role"] == role]
         usage[role] = {"calls": len(role_calls), "retries": sum(call["attempts"] - 1 for call in role_calls)}
+        usage[role]["cost"] = cost_summary(role_calls)
         for key in ("input_tokens", "output_tokens"):
             values = [call[key] for call in role_calls if call[key] is not None]
             usage[role][key] = sum(values) if values else None
@@ -173,6 +178,7 @@ def metrics(rows):
         "p50_latency_ms": percentile(0.5), "p95_latency_ms": percentile(0.95),
         "input_tokens": usage["target"]["input_tokens"], "output_tokens": usage["target"]["output_tokens"],
         "wall_seconds": None, "usage": usage,
+        "cost": cost_summary(calls, passed),
     }
 
 
@@ -195,6 +201,15 @@ def summarize_model(model, formulas, timing, repeats):
 
 
 def comparisons(models, repeats):
+    if any("base_id" in model for model in models):
+        grouped = defaultdict(list)
+        for model in models:
+            grouped[model["base_id"]].append(model)
+        return [pair for variants in grouped.values() for pair in compare_to_first(variants, repeats)]
+    return compare_to_first(models, repeats)
+
+
+def compare_to_first(models, repeats):
     baseline = models[0]
     base = {(row["case_id"], row["repetition"]): row["score"] for row in baseline["cases"] if row["score"] is not None}
     output = []
@@ -238,6 +253,8 @@ def run(prepared, cancelled=None, progress=None, on_trial=None, on_match=None):
         "auxiliary_models": {key: value.metadata() for key, value in auxiliary.items()},
         "models": [],
     }
+    if "sweep" in options:
+        output["options"]["sweep"] = [variant_metadata(variant) for variant in options["sweep"]]
     trials = [(case, repeat) for case in benchmark["cases"] for repeat in range(1, repeats + 1)]
     total = len(trials) * (len(targets) + bool(pairwise))
     completed = 0
@@ -263,6 +280,8 @@ def run(prepared, cancelled=None, progress=None, on_trial=None, on_match=None):
         with ThreadPoolExecutor(max_workers=workers_per_model) as pool:
             cases = list(pool.map(lambda trial: execute(target, trial), trials))
         model = {**target.metadata(), "cases": cases}
+        if target.variant is not None:
+            model.update(base_id=target.base_id, variant=variant_metadata(target.variant))
         summarize_model(model, formulas, time.monotonic() - model_start, repeats)
         return model
 
@@ -289,6 +308,7 @@ def run(prepared, cancelled=None, progress=None, on_trial=None, on_match=None):
                 for row in model["cases"]:
                     del row["transcript"]
     output["wall_seconds"] = time.monotonic() - started
+    attach_run_cost(output)
     return output
 
 
@@ -344,4 +364,5 @@ def apply_reviews(report, ratings):
                 row["status"], row["score"] = _result_status(row["grades"])
         summarize_model(model, formulas, model["metrics"]["wall_seconds"], repeats)
     updated["comparisons"] = comparisons(updated["models"], repeats)
+    attach_run_cost(updated)
     return updated

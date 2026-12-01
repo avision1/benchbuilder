@@ -168,5 +168,9 @@ function downloadBlob(name, blob) {
   setTimeout(() => URL.revokeObjectURL(link.href), 2000);
 }
 
+export function modelLabel(model) {
+  return model.variant ? `${model.base_id} · ${model.variant.id}` : model.id;
+}
+
 export { $, methods, element, button, input, select, field, show, handle, tab, modal,
   percent, decimal, table, panel, rowKey, download, downloadBlob };

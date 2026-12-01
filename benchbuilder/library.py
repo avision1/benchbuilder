@@ -5,6 +5,7 @@ import io
 from importlib.resources import files
 
 from .schema import KINDS, strict_json
+from .costs import cost_summary
 
 
 def template(kind):
@@ -22,6 +23,12 @@ def csv_report(report):
     columns = ["model", "case_id", "category", "repetition", "status", "score", "weight", "error",
                "latency_ms", "input_tokens", "output_tokens"]
     pairwise = report.get("pairwise")
+    sweep = bool(report.get("options", {}).get("sweep"))
+    priced = "cost" in report
+    if sweep:
+        columns.extend(("base_model", "variant"))
+    if priced:
+        columns.extend(("estimated_cost_usd", "priced_calls", "unpriced_calls"))
     matches = {}
     if pairwise:
         columns.extend(("pairwise_opponent", "pairwise_status", "pairwise_result"))
@@ -33,6 +40,13 @@ def csv_report(report):
         for row in model["cases"]:
             record = {key: row.get(key) for key in columns}
             record["model"] = model["id"]
+            if sweep:
+                record["base_model"] = model.get("base_id")
+                record["variant"] = model.get("variant", {}).get("id")
+            if priced:
+                cost = cost_summary(row.get("calls", []))
+                record.update(estimated_cost_usd=cost["estimated_usd"], priced_calls=cost["priced_calls"],
+                              unpriced_calls=cost["unpriced_calls"])
             match = matches.get((row["case_id"], row["repetition"]))
             if match:
                 record["pairwise_opponent"] = next((alias for alias in pairwise["models"] if alias != model["id"]), None)

@@ -41,6 +41,13 @@ class Fixture(BaseHTTPRequestHandler):
         elif prompt == "Reply with OK.":
             assert 1 <= body["max_tokens"] <= 16
             answer = "OK"
+        elif prompt == "Choose the format.":
+            if body["temperature"] == 0.2:
+                assert messages[0] == {"role": "system", "content": "Use the formal format."}
+                answer = "Formal"
+            else:
+                assert body["temperature"] == 0.8 and len(messages) == 1
+                answer = "Casual"
         elif prompt == "Slow?":
             slow_started.set()
             time.sleep(0.55)
@@ -93,6 +100,64 @@ def job_report(request, base, payload):
 
 
 class BrowserSmoke(unittest.TestCase):
+    def test_sweep_authoring_and_cost_export(self):
+        with (
+            serving(ThreadingHTTPServer(("127.0.0.1", 0), Fixture)) as model_url,
+            serving(create_server(0)) as base,
+            sync_playwright() as p,
+        ):
+            browser = p.chromium.launch(executable_path=os.environ.get("CHROME_BIN"))
+            page = browser.new_page(viewport={"width": 1250, "height": 880})
+            page.goto(base)
+            expect(page.locator(".type-tile")).to_have_count(5)
+            page.locator("#system").fill("Use the default format.")
+            button(page, "+ Add case").click()
+            editor = page.locator("#editor")
+            editor.get_by_label("Prompt", exact=True).fill("Choose the format.")
+            editor.get_by_label("Expected answer").fill("Formal")
+            button(page, "Save changes").click()
+            expect(page.locator("#case-count")).to_have_text("1")
+
+            button(page, "+ Add model").click()
+            editor.get_by_label("Model alias").fill("local")
+            editor.get_by_label("Provider", exact=True).select_option("openai-compatible")
+            editor.get_by_label("Provider model name").fill("target")
+            editor.get_by_label("API base URL").fill(model_url + "/v1")
+            editor.get_by_label("API key", exact=True).fill("local-test-key")
+            button(page, "Advanced settings").click()
+            editor.get_by_label("Input price (USD per 1M tokens)").fill("2")
+            editor.get_by_label("Output price (USD per 1M tokens)").fill("5")
+            button(page, "Save changes").click()
+            expect(editor).not_to_be_visible()
+
+            button(page, "Configure sweep").click()
+            for index, (id, temperature, prompt) in enumerate([
+                ("formal", "0.2", "Use the formal format."), ("no-system", "0.8", ""),
+            ]):
+                button(page, "+ Add variant").click()
+                variant = editor.locator(".case-turn").nth(index)
+                variant.get_by_label("Variant ID").fill(id)
+                variant.get_by_label("Temperature override").fill(temperature)
+                variant.get_by_label("Override suite system prompt").check()
+                variant.get_by_label("System prompt override").fill(prompt)
+            button(page, "Save sweep").click()
+            expect(page.get_by_text("2 variants", exact=True)).to_be_visible()
+            button(page, "Run benchmark").click()
+            expect(page.get_by_role("heading", name="Variant comparison")).to_be_visible()
+            expect(page.get_by_role("heading", name="Estimated cost")).to_be_visible()
+            expect(page.get_by_role("heading", name="local · formal", exact=True)).to_be_visible()
+            expect(page.get_by_role("heading", name="local · no-system", exact=True)).to_be_visible()
+            with page.expect_download() as download:
+                page.get_by_role("link", name="Download JSON").click()
+            report = json.loads(download.value.path().read_bytes())
+            self.assertEqual([model["metrics"]["passed"] for model in report["models"]], [1, 0])
+            self.assertAlmostEqual(report["cost"]["estimated_usd"], 58e-6)
+            self.assertAlmostEqual(report["cost"]["cost_per_passed_trial_usd"], 58e-6)
+            with page.expect_download() as download:
+                page.get_by_role("link", name="Download CSV").click()
+            self.assertIn("base_model,variant,estimated_cost_usd", download.value.path().read_text())
+            browser.close()
+
     def test_pairwise_demo_can_be_reviewed_live_and_after_reopening(self):
         with serving(create_server(0)) as base, sync_playwright() as p:
             browser = p.chromium.launch(executable_path=os.environ.get("CHROME_BIN"))

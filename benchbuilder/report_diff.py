@@ -48,7 +48,10 @@ def diff_reports(previous, current):
             latest = after[model]["metrics"].get(key)
             metrics[key] = {"before": prior, "after": latest,
                             "delta": latest - prior if prior is not None and latest is not None else None}
-        changes.append({"model": model, "metrics": metrics, "trials": trials})
+        change = {"model": model, "metrics": metrics, "trials": trials}
+        if "variant" in before[model] or "variant" in after[model]:
+            change["variant_changed"] = before[model].get("variant") != after[model].get("variant")
+        changes.append(change)
     return {
         "same_benchmark": previous["benchmark"]["sha256"] == current["benchmark"]["sha256"],
         "added_models": sorted(after.keys() - before.keys()),

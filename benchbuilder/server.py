@@ -40,6 +40,9 @@ class Job:
         models = {target.config["id"]: {"id": target.config["id"], "completed": 0, "total": per_model,
                                        "passed": 0, "failed": 0, "errors": 0, "pending_review": 0, "cancelled": 0, "ungraded": 0}
                   for target in targets}
+        for target in targets:
+            if target.variant is not None:
+                models[target.config["id"]].update(base_id=target.base_id, variant={"id": target.variant["id"]})
         self.state.update(total=per_model * len(models), models=list(models.values()))
         if "pairwise" in benchmark:
             self.state["total"] += per_model

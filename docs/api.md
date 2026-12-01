@@ -163,6 +163,27 @@ Provide a direct `api_key` or the `api_key_env` name of a process variable. Runt
 
 Configure 1–8 target models, `repetitions` from 1–10 (default 1), `concurrency` from 1–16 simultaneous trials per model (default 4), and `model_concurrency` from 1–4 simultaneous target models (default 2). A run uses up to 16 trial workers in total. Each active target has an equal share of that cap, subject to its trial limit. Report options show both effective limits. Output order and baseline selection follow the order of the model list. Use `model_concurrency: 1` to run targets sequentially. The run limit is 5,000 trials. Transcripts are included by default and required for human grading. Provider retries can incur extra requests and billing.
 
+## Prompt and temperature sweeps
+
+Add a `sweep` array to `options` to evaluate each of 1–8 variants against every configured target model. Each entry requires a unique `id` and a `system_prompt` or `temperature` override. You can set both. Use an empty system prompt to clear the suite's default prompt. Case-level prompts keep their precedence. Omitted settings inherit the suite or model defaults. Temperature overrides must be accepted by every selected provider, and replay fixtures support only prompt overrides.
+
+```json
+{
+  "sweep": [
+    {"id": "concise", "system_prompt": "Answer in one sentence.", "temperature": 0.2},
+    {"id": "no-system", "system_prompt": "", "temperature": 0.8}
+  ]
+}
+```
+
+The 5,000-trial cap and the concurrency limits apply to the expanded model/variant combinations. Run A/B grading in a separate request. Reports give each combination a stable ID derived from its target alias and variant ID. Use this report ID for manual ratings. Variants are compared to the first variant for their target. Reports record temperature overrides and SHA-256 fingerprints of the JSON-encoded system prompt overrides. Report diffs flag changed variants with the same ID. CSV exports include base model and variant columns.
+
+### Estimated token costs
+
+Set `input_cost_per_1m` and `output_cost_per_1m` on any HTTP target, judge, or follow-up model. Rates are USD per million tokens. Use an explicit zero for a free token direction. A call is priced when both rates are set and token usage is available for every direction with a nonzero rate.
+
+When any pricing is configured, the report includes total estimated USD and counts of priced and unpriced successful calls. Per-model estimates include the target and its auxiliary calls. Shared A/B judge calls are itemized and included in the run total. Cost per passed trial divides estimated cost by passing independently graded trials and is null when any recorded call is unpriced or no trials passed. These are estimates from returned usage. Failed calls, earlier retries, discounts, and invoice adjustments are outside the estimate. CSV exports include the cost of each trial's reported calls and its priced and unpriced counts.
+
 ## Score expressions
 
 Formulas use a restricted Python expression syntax. Write arithmetic (`+ - * / % **`), comparisons, parentheses, and conditions such as `100 * weighted_score if coverage >= 0.9 and error_rate < 0.05 else 0`. Functions include `min`, `max`, `abs`, `sqrt`, natural `log`, and `clamp(value, low, high)`. Conditions short-circuit. `metric("category name", "accuracy")` reads a category metric using literal names. Exponents have a maximum magnitude of 32.

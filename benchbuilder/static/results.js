@@ -1,6 +1,6 @@
 import { api } from "./api.js";
 import { $, methods, element, button, input, select, field, show, handle, tab, modal,
-  percent, decimal, table, panel, rowKey, download, downloadBlob } from "./ui.js";
+  percent, decimal, table, panel, rowKey, download, downloadBlob, modelLabel } from "./ui.js";
 import { manualGrades, pendingReviews, openReviewQueue, openPairwiseReview } from "./review.js";
 
 let jobId;
@@ -117,7 +117,7 @@ function caseMatrix(report, openTrial, differencesOnly) {
     const grid = element("div", undefined, "matrix-columns");
     rows.forEach((row, index) => {
       const column = element("section", undefined, "matrix-column");
-      column.append(element("h3", report.models[index].id));
+      column.append(element("h3", modelLabel(report.models[index])));
       if (row) trialContents(row, column);
       else column.append(element("p", "Trial unavailable."));
       grid.append(column);
@@ -140,7 +140,7 @@ function caseMatrix(report, openTrial, differencesOnly) {
           ? element("span", `${row.status} · ${percent(row.score)}`, `badge matrix-status ${row.status}`)
           : "—")]);
     }
-    tableArea.replaceChildren(entries.length ? table(["Trial", ...report.models.map(({ id }) => id)], entries)
+    tableArea.replaceChildren(entries.length ? table(["Trial", ...report.models.map(modelLabel)], entries)
       : element("p", "No trials match the filter.", "report-case"));
   }
   inspection.hidden = true;
@@ -176,6 +176,24 @@ function pairwisePanel(group) {
   return box;
 }
 
+const usdFormat = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 8 });
+function usd(value) {
+  return value == null ? "—" : usdFormat.format(value);
+}
+
+function costPanel(report) {
+  const total = report.cost;
+  const summary = `${usd(total.estimated_usd)} estimated · ${total.priced_calls} priced calls · ${total.unpriced_calls} unpriced calls`;
+  const box = panel("Estimated cost", summary);
+  const row = (name, cost) => [name, usd(cost?.estimated_usd), cost?.priced_calls ?? 0,
+    cost?.unpriced_calls ?? 0, usd(cost?.cost_per_passed_trial_usd)];
+  const entries = report.models.map((model) => row(modelLabel(model), model.metrics.cost));
+  if (report.pairwise?.cost) entries.push(row("Shared A/B judging", report.pairwise.cost));
+  entries.push(row("Run total", total));
+  box.append(table(["Target", "Estimated USD", "Priced calls", "Unpriced calls", "Cost per passed trial"], entries));
+  return box;
+}
+
 function renderReport(report, preserve = false) {
   const output = $("report");
   const actions = element("div", undefined, "actions");
@@ -202,11 +220,14 @@ function renderReport(report, preserve = false) {
   if (pending) actions.append(button(`Review pending (${pending})`, () => openReviewQueue({
     getReport: () => displayedReport, saveRating, trialContents,
   })));
-  output.replaceChildren(panel(report.benchmark.name, `${report.models.length} model(s) · ${decimal(report.wall_seconds)} seconds`, actions));
+  const sweep = Boolean(report.options?.sweep);
+  const label = sweep ? "model/variant combinations" : "model(s)";
+  const aliasNames = new Map(report.models.map((model) => [model.id, modelLabel(model)]));
+  output.replaceChildren(panel(report.benchmark.name, `${report.models.length} ${label} · ${decimal(report.wall_seconds)} seconds`, actions));
   const summary = element("div", undefined, "report-grid");
   for (const model of report.models) {
     const metric = model.metrics;
-    const card = panel(model.id, model.model || model.provider);
+    const card = panel(modelLabel(model), model.model || model.provider);
     const stats = element("div", undefined, "stats");
     const topline = [
       ["Accuracy", percent(metric.accuracy)], ["Coverage", percent(metric.coverage)],
@@ -225,9 +246,10 @@ function renderReport(report, preserve = false) {
     summary.append(card);
   }
   output.append(summary);
+  if (report.cost) output.append(costPanel(report));
   if (report.pairwise) output.append(pairwisePanel(report.pairwise));
   const repeatRows = report.models.filter((model) => model.repeat_statistics).map(({ id, repeat_statistics: stats }) => [
-    id, stats.k, `${stats.complete_cases} / ${stats.total_cases}`, decimal(stats.mean_score_stddev, 3),
+    aliasNames.get(id), stats.k, `${stats.complete_cases} / ${stats.total_cases}`, decimal(stats.mean_score_stddev, 3),
     percent(stats.pass_at_k), percent(stats.pass_all_k),
     stats.pass_at_k_ci95?.map(percent).join(" – ") || "—",
   ]);
@@ -237,20 +259,22 @@ function renderReport(report, preserve = false) {
     output.append(reliability);
   }
   if (report.comparisons.length) {
-    const comparisons = panel("Model comparison", "Paired trials with scores from both models.");
+    const comparisons = panel(sweep ? "Variant comparison" : "Model comparison",
+      sweep ? "Each variant is compared with the first variant for its model." : "Paired trials with scores from both models.");
     comparisons.append(table(["Baseline", "Model", "Pairs", "Mean delta", "Wins", "Ties", "Losses", "Sign test p"], report.comparisons.map((row) =>
-      [row.baseline, row.model, row.paired_trials, decimal(row.mean_score_delta, 3), row.wins, row.ties, row.losses,
+      [aliasNames.get(row.baseline) || row.baseline, aliasNames.get(row.model) || row.model,
+        row.paired_trials, decimal(row.mean_score_delta, 3), row.wins, row.ties, row.losses,
         row.significance?.p_value == null ? "—" : row.significance.p_value.toPrecision(3)])));
     output.append(comparisons);
   }
   const usage = panel("Model calls and token usage", "Token counts depend on what the provider reports.");
   usage.append(table(["Model", "Role", "Calls", "Retries", "Input tokens", "Output tokens"], report.models.flatMap((model) =>
     Object.entries(model.metrics.usage).filter(([, values]) => values.calls).map(([role, values]) =>
-      [model.id, role, values.calls, values.retries, values.input_tokens ?? "—", values.output_tokens ?? "—"]))));
+      [modelLabel(model), role, values.calls, values.retries, values.input_tokens ?? "—", values.output_tokens ?? "—"]))));
   output.append(usage);
   if (report.models.length > 1) output.append(caseMatrix(report, openTrial, differencesOnly));
   for (const model of report.models) {
-    const cases = panel(`${model.id} case results`, `${model.metrics.review_pending} pending manual review · ${model.metrics.cancelled} cancelled`);
+    const cases = panel(`${modelLabel(model)} case results`, `${model.metrics.review_pending} pending manual review · ${model.metrics.cancelled} cancelled`);
     const filter = select([["all", "All statuses"], ...["pass", "fail", "error", "review", "cancelled", "ungraded"].map((name) => [name, name])],
       filters.get(model.id) || "all", (value) => display(value));
     filter.dataset.model = model.id;
@@ -327,9 +351,11 @@ function compareReports() {
     if (diff.added_models.length) metadata.push(`Added models: ${diff.added_models.join(", ")}`);
     if (diff.removed_models.length) metadata.push(`Removed models: ${diff.removed_models.join(", ")}`);
     box.append(element("p", metadata.join(" · "), "report-case"));
+    const modelNames = new Map([...baseline.models, ...candidate.models].map((model) => [model.id, modelLabel(model)]));
     for (const model of diff.models) {
       const group = element("section");
-      group.append(element("h3", model.model, "report-case"));
+      group.append(element("h3", modelNames.get(model.model) || model.model, "report-case"));
+      if (model.variant_changed) group.append(element("p", "Variant settings changed.", "report-case"));
       group.append(table(["Metric", "Baseline", "Candidate", "Delta"], Object.entries(model.metrics)
         .map(([metric, values]) => reportDiffMetric(metric, values))));
       if (model.trials.length) {
@@ -366,7 +392,7 @@ export async function runBenchmark(body) {
       const perModel = status.models || [];
       $("model-progress").replaceChildren(...(perModel.length ? [table(
         ["Model", "Trials", "Passed", "Failed", "Errors", "Review"],
-        perModel.map((model) => [model.id, `${model.completed} / ${model.total}`, model.passed,
+        perModel.map((model) => [modelLabel(model), `${model.completed} / ${model.total}`, model.passed,
           model.failed, model.errors, model.pending_review]),
       )] : []));
       if (status.pairwise) {

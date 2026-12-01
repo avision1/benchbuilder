@@ -14,6 +14,13 @@ let benchmark;
 let models = [];
 let auxiliary = {};
 let formulas = [];
+let sweep = [];
+const tuningFields = [
+  ["temperature", "Temperature"], ["max_tokens", "Max output tokens"],
+  ["timeout_seconds", "Timeout seconds"], ["retries", "Retries"],
+  ["input_cost_per_1m", "Input price (USD per 1M tokens)"],
+  ["output_cost_per_1m", "Output price (USD per 1M tokens)"],
+];
 
 let draftTimer;
 const draftKey = "benchbuilder.draft.v1";
@@ -89,7 +96,7 @@ function scheduleDraft() {
 
 function safeProfile(model) {
   if (!model || !["openai", "anthropic", "openai-compatible"].includes(model.provider)) return null;
-  const keys = ["id", "provider", "model", "api_key_env", "temperature", "max_tokens", "timeout_seconds", "retries"];
+  const keys = ["id", "provider", "model", "api_key_env", ...tuningFields.map(([key]) => key)];
   const profile = Object.fromEntries(keys.filter((key) => Object.hasOwn(model, key)).map((key) => [key, model[key]]));
   if (model.provider === "openai-compatible") {
     try {
@@ -540,7 +547,7 @@ function modelEditor(existing, commit, title = "Configure model") {
       button(advanced ? "Hide settings" : "Advanced settings", () => { advanced = !advanced; draw(); }, "text-button"),
     );
     if (advanced) {
-      for (const [key, label] of [["temperature", "Temperature"], ["max_tokens", "Max output tokens"], ["timeout_seconds", "Timeout seconds"], ["retries", "Retries"]]) {
+      for (const [key, label] of tuningFields) {
         container.append(field(label, input(draft[key], (value) => {
           if (value === "") delete draft[key];
           else draft[key] = Number(value);
@@ -574,7 +581,7 @@ function modelEditor(existing, commit, title = "Configure model") {
         throw new Error("Provide at least one replay response in a prompt-to-answer JSON object");
       }
     } else {
-      for (const key of ["model", "api_key", "api_key_env", "temperature", "max_tokens", "timeout_seconds", "retries"]) {
+      for (const key of ["model", "api_key", "api_key_env", ...tuningFields.map(([key]) => key)]) {
         if (typeof draft[key] === "number" || draft[key]?.trim()) model[key] = typeof draft[key] === "string" ? draft[key].trim() : draft[key];
       }
       if (!model.model) throw new Error("Enter the provider model name");
@@ -676,6 +683,68 @@ async function importDefinition(data) {
   load(data);
 }
 
+function renderSweepStatus() {
+  $("sweep-status").textContent = sweep.length ? `${sweep.length} variants` : "Off";
+}
+
+function configureSweep() {
+  const draft = structuredClone(sweep);
+  const container = $("editor-fields");
+  function draw() {
+    container.replaceChildren();
+    draft.forEach((variant, index) => {
+      const section = element("div", undefined, "case-turn");
+      const heading = element("div", undefined, "case-turn-head");
+      heading.append(element("h3", `Variant ${index + 1}`), button("Remove variant", () => {
+        draft.splice(index, 1);
+        draw();
+      }, "text-button"));
+      const override = element("input");
+      override.type = "checkbox";
+      override.checked = "system_prompt" in variant;
+      override.onchange = () => {
+        if (override.checked) variant.system_prompt = "";
+        else delete variant.system_prompt;
+        draw();
+      };
+      const temperature = input(variant.temperature ?? "", (value) => {
+        if (value === "") delete variant.temperature;
+        else variant.temperature = Number(value);
+      }, { type: "number" });
+      temperature.min = "0";
+      temperature.max = "2";
+      section.append(heading, field("Variant ID", input(variant.id, (value) => { variant.id = value; })),
+        field("Temperature override", temperature), field("Override suite system prompt", override, "checkbox"));
+      if (override.checked) section.append(field("System prompt override", input(variant.system_prompt, (value) => {
+        variant.system_prompt = value;
+      }, { rows: 3, placeholder: "Blank removes the suite system prompt" })));
+      container.append(section);
+    });
+    if (draft.length < 8) container.append(button("+ Add variant", () => {
+      const ids = new Set(draft.map(({ id }) => id));
+      let number = draft.length + 1;
+      while (ids.has(`variant-${number}`)) number += 1;
+      draft.push({ id: `variant-${number}` });
+      draw();
+    }));
+  }
+  modal("Prompt and temperature sweep",
+    "Apply each variant to every target model. Leave the variant list empty to run without a sweep.", draw, () => {
+      if (draft.length && $("pairwise-method").value) throw new Error("Run sweeps and pairwise grading separately.");
+      const seen = new Set();
+      for (const variant of draft) {
+        variant.id = variant.id.trim();
+        if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(variant.id) || seen.has(variant.id)) {
+          throw new Error("Use a unique variant ID with letters, digits, dots, underscores, or hyphens.");
+        }
+        if (!("temperature" in variant || "system_prompt" in variant)) throw new Error(`Configure an override for ${variant.id}.`);
+        seen.add(variant.id);
+      }
+      sweep = draft;
+      renderSweepStatus();
+    }, "Save sweep");
+}
+
 export function buildRequest() {
   if (!["repeats", "concurrency", "model-concurrency"].every((id) => $(id).reportValidity())) return null;
   return {
@@ -684,11 +753,14 @@ export function buildRequest() {
       repetitions: Number($("repeats").value), concurrency: Number($("concurrency").value),
       model_concurrency: Number($("model-concurrency").value),
       include_transcripts: $("transcripts").checked,
+      ...(sweep.length ? { sweep } : {}),
     },
   };
 }
 
 export function initializeBuilder() {
+  $("configure-sweep").onclick = configureSweep;
+  renderSweepStatus();
   $("new-suite").onclick = () => {
     if (!confirm("Replace the current benchmark draft with an empty suite?")) return;
     load(emptySuite);
@@ -757,6 +829,8 @@ export function initializeBuilder() {
     $("concurrency").value = 4;
     $("model-concurrency").value = 2;
     $("transcripts").checked = true;
+    sweep = [];
+    renderSweepStatus();
     load(sample.benchmark);
     scheduleDraft();
     show(message);

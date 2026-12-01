@@ -93,6 +93,14 @@ python -m benchbuilder review-pairs pairwise.report.json decisions.json -o revie
 
 For judge configuration, report fields, and saved review endpoints, see the [pairwise API reference](docs/api.md#pairwise-ab-comparisons).
 
+## Prompt and temperature sweeps
+
+Open **Configure sweep** in the run settings to add named prompt and temperature variants. Each variant runs against every selected target model on the same cases. The first variant is the comparison baseline for each target. Check **Override suite system prompt** and leave the field empty to test without the suite prompt. A case-specific system prompt still takes precedence.
+
+Enter your provider's USD-per-million-token rates in **Advanced settings** on a target, judge, or follow-up model. BenchBuilder estimates costs from reported usage and shows how many calls could be priced. Cost per passed trial is available when every recorded call has a usable estimate.
+
+The CLI and HTTP API use the same sweep and pricing settings. [Sweep and pricing reference](docs/api.md#prompt-and-temperature-sweeps)
+
 ## Development
 
 ```bash

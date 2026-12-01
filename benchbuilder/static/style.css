@@ -86,6 +86,8 @@ input::placeholder, textarea::placeholder { color: #657087; }
 .model-top > div { display: flex; align-items: center; }
 .model-card small { color: var(--muted); }
 .run-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; gap: 10px; margin: 15px 0 10px; }
+.sweep-tools { align-items: center; margin-bottom: 9px; }
+#sweep-status { color: var(--muted); font-size: .85rem; }
 .checkbox { display: flex; align-items: center; gap: 8px; margin: 8px 0 13px; font-weight: 500; }
 .checkbox input { width: auto; accent-color: var(--accent); }
 .run-actions .btn-primary { flex: 1; justify-content: space-between; }

@@ -4,8 +4,7 @@ import copy
 import json
 import secrets
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
-
+from .costs import call_telemetry
 from .evaluation import parse_json
 from .providers import ProviderError
 from .schema import items, obj, require, string
@@ -24,9 +23,7 @@ def judge_match(judge, rubric, transcript_a, transcript_b, cancelled, calls):
     ]
     for _ in range(2):
         reply = judge.chat(messages, cancelled)
-        telemetry = asdict(reply)
-        telemetry.pop("text")
-        calls.append(telemetry)
+        calls.append(call_telemetry(judge.config, reply))
         try:
             decision = parse_json(reply.text)
             if decision["winner"] in WINNERS and isinstance(decision["reason"], str):

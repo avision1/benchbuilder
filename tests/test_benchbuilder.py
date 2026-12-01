@@ -13,6 +13,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from benchbuilder.evaluation import evaluate
+from benchbuilder.costs import call_telemetry, cost_summary
 from benchbuilder.library import csv_report, demo, questions_from_csv, template
 from benchbuilder.pairwise import apply_pairwise_reviews
 from benchbuilder.providers import Model, ProviderError, Reply
@@ -251,6 +252,74 @@ class EvaluatorTests(unittest.TestCase):
                          {"answer": "42"}, chat, "turn-1")
         self.assertEqual(grade["score"], 0.85)
         self.assertEqual([payload["reference_answer"] for _, payload in calls], ["42", "42"])
+
+class SweepAndCostTests(unittest.TestCase):
+    @staticmethod
+    def endpoint(alias, input_rate, output_rate):
+        return {"id": alias, "provider": "openai-compatible", "model": alias, "base_url": "http://localhost:1234/v1",
+                "input_cost_per_1m": input_rate, "output_cost_per_1m": output_rate}
+
+    def test_sweep_overrides_models_and_preserves_case_system_prompts(self):
+        request = {"benchmark": {
+            "version": 1, "type": "suite", "name": "sweep", "system_prompt": "Suite default.",
+            "cases": [
+                {"id": "plain", "turns": [{"prompt": "Plain?", "evaluate": {"method": "exact", "expected": "Yes"}}]},
+                {"id": "override", "system_prompt": "Case wins.",
+                 "turns": [{"prompt": "Case?", "evaluate": {"method": "exact", "expected": "Yes"}}]},
+            ],
+        }, "models": [self.endpoint("one", 2, 5), self.endpoint("two", 2, 5)],
+            "options": {"include_transcripts": False, "sweep": [
+                {"id": "cool", "temperature": 0.2, "system_prompt": "Variant override."},
+                {"id": "warm", "temperature": 0.8, "system_prompt": ""},
+            ]}}
+        sent = []
+
+        def fixture(model, messages, _stop):
+            sent.append((model.base_id, model.variant["id"], model.config["temperature"], tuple(message["content"] for message in messages)))
+            return Reply("Yes", 1, 7, 3)
+
+        with patch.object(Model, "chat", autospec=True, side_effect=fixture):
+            report = run(prepare(request))
+            request["options"]["sweep"][0]["system_prompt"] = "New variant prompt."
+            changed = run(prepare(request))
+        self.assertIn(("one", "cool", 0.2, ("Variant override.", "Plain?")), sent)
+        self.assertIn(("two", "warm", 0.8, ("Plain?",)), sent)
+        self.assertIn(("one", "warm", 0.8, ("Case wins.", "Case?")), sent)
+        self.assertEqual([model["base_id"] for model in report["models"]], ["one", "one", "two", "two"])
+        self.assertNotIn("Variant override.", json.dumps(report))
+        models = {model["id"]: model["base_id"] for model in report["models"]}
+        self.assertEqual(len(report["comparisons"]), 2)
+        self.assertTrue(all(models[row["baseline"]] == models[row["model"]] for row in report["comparisons"]))
+        self.assertEqual(sum(item["variant_changed"] for item in diff_reports(report, changed)["models"]), 2)
+        self.assertAlmostEqual(report["cost"]["estimated_usd"], 8 * 29e-6)
+        self.assertAlmostEqual(report["cost"]["cost_per_passed_trial_usd"], 29e-6)
+        self.assertIn("base_model,variant,estimated_cost_usd,priced_calls,unpriced_calls", csv_report(report).splitlines()[0])
+
+    def test_costs_include_followup_and_judge_usage_and_allow_partial_reports(self):
+        request = {"benchmark": {
+            "version": 1, "type": "suite", "name": "Costed conversation",
+            "cases": [{"id": "chat", "kind": "conversation", "turns": [
+                {"prompt": "Begin."}, {"follow_up": "Ask one question.",
+                                     "evaluate": {"method": "judge", "rubric": "Check clarity."}},
+            ]}],
+        }, "models": [self.endpoint("target", 1, 2)], "judge": self.endpoint("judge", 5, 6),
+            "follow_up_model": self.endpoint("follow", 3, 4)}
+
+        def fixture(model, _messages, _stop):
+            replies = {"judge": '{"score":0.9,"reason":"Clear."}', "follow": "Next?", "target": "Answer"}
+            return Reply(replies[model.config["id"]], 1, 4, 2)
+
+        with patch.object(Model, "chat", autospec=True, side_effect=fixture):
+            report = run(prepare(request))
+        self.assertAlmostEqual(report["cost"]["estimated_usd"], 68e-6)
+        self.assertAlmostEqual(report["models"][0]["metrics"]["usage"]["judge"]["cost"]["estimated_usd"], 32e-6)
+        priced = call_telemetry(self.endpoint("free-output", 1, 0), Reply("ok", 1, 4, None))
+        unpriced = call_telemetry(self.endpoint("unreported-output", 1, 1), Reply("ok", 1, 4, None))
+        estimate = cost_summary([priced, unpriced], 1)
+        self.assertEqual(estimate["unpriced_calls"], 1)
+        self.assertAlmostEqual(estimate["estimated_usd"], 4e-6)
+        self.assertIsNone(estimate["cost_per_passed_trial_usd"])
+
 
 class PairwiseTests(unittest.TestCase):
     def test_manual_preference_maps_side_back_to_model_and_keeps_single_scores_separate(self):
