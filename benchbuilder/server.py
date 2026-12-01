@@ -191,17 +191,25 @@ class Handler(BaseHTTPRequestHandler):
             except ProviderError as exc:
                 raise HttpError(502, str(exc)) from None
             return self.respond(200, {"ok": True, "latency_ms": reply.latency_ms})
-        if method == "POST" and path in ("/v1/reports/reviews", "/v1/reports/diff"):
+        if method == "POST" and path in ("/v1/reports/reviews", "/v1/reports/diff", "/v1/reports/export.csv"):
             payload = self.body(MAX_REPORT_BODY)
             try:
                 if path.endswith("/reviews"):
                     obj(payload, "reviews", "report ratings", ["report", "ratings"])
                     result = apply_reviews(payload["report"], payload["ratings"])
-                else:
+                elif path.endswith("/diff"):
                     obj(payload, "diff", "baseline candidate", ["baseline", "candidate"])
                     result = diff_reports(payload["baseline"], payload["candidate"])
+                else:
+                    obj(payload, "export", "report", ["report"])
+                    report = payload["report"]
+                    require(isinstance(report, dict) and report.get("report_version") == 1,
+                            "report", "expected a version 1 report")
+                    result = csv_report(report)
             except (KeyError, TypeError, AttributeError, IndexError, OverflowError):
                 raise HttpError(422, "The supplied report has an invalid structure") from None
+            if path.endswith(".csv"):
+                return self.respond(200, result, "text/csv", "benchmark-results.csv")
             return self.respond(200, result)
         if method == "POST" and path == "/v1/runs":
             job = self.server.jobs.create(prepare(self.body()))

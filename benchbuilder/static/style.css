@@ -122,6 +122,11 @@ dialog::backdrop { background: #18132b66; }
 .matrix-status.review { background: #fff1d5; color: #744804; }
 .matrix-status.cancelled { background: var(--bg); color: var(--muted); }
 .review-quick { margin-top: 10px; }
+.review-custom { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 10px; }
+.review-custom input { max-width: 110px; }
+.credential-badge { align-self: start; justify-self: start; max-width: 100%; overflow-wrap: anywhere; }
+.diff-good { color: #106039; font-weight: 650; }
+.diff-bad { color: #941d2e; font-weight: 650; }
 .review-error { margin-top: 8px; color: #941d2e; }
 .blind-review::backdrop { background: #151b27; }
 .grade-result { border-left: 2px solid var(--border); padding: 6px 8px; margin: 6px 0; overflow-wrap: anywhere; }

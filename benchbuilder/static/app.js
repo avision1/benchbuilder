@@ -32,9 +32,10 @@ const emptySuite = { version: 1, type: "suite", name: "Untitled benchmark", case
 const providerPresets = [
   ["http://localhost:11434/v1", "Ollama"],
   ["http://localhost:1234/v1", "LM Studio"],
-  ["https://openrouter.ai/api/v1", "OpenRouter"],
-  ["https://generativelanguage.googleapis.com/v1beta/openai", "Gemini"],
+  ["https://openrouter.ai/api/v1", "OpenRouter", "OPENROUTER_API_KEY"],
+  ["https://generativelanguage.googleapis.com/v1beta/openai", "Gemini", "GEMINI_API_KEY"],
 ];
+const defaultKeyEnv = { openai: "OPENAI_API_KEY", anthropic: "ANTHROPIC_API_KEY" };
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -92,16 +93,18 @@ function show(message, error = false) {
   noticeTimer = setTimeout(() => { $("notice").hidden = true; }, error ? 10000 : 4500);
 }
 
-async function api(path, method = "GET", body) {
+async function api(path, method = "GET", body, format = "json") {
   const args = { method };
   if (body !== undefined) {
     args.headers = { "Content-Type": "application/json" };
     args.body = JSON.stringify(body);
   }
   const response = await fetch(path, args);
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-  return data;
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.error || `HTTP ${response.status}`);
+  }
+  return format === "blob" ? response.blob() : response.json();
 }
 
 function handle(work) {
@@ -634,9 +637,10 @@ function modelEditor(existing, commit, title = "Configure model") {
     if (draft.provider === "openai-compatible") {
       container.append(field("API base URL", input(draft.base_url, (value) => { draft.base_url = value; }, { placeholder: "http://localhost:11434/v1" })));
     }
+    const keyHint = defaultKeyEnv[draft.provider] || providerPresets.find(([url]) => url === draft.base_url)?.[2];
     container.append(
-      field("API key", input(draft.api_key, (value) => { draft.api_key = value; }, { type: "password", placeholder: "Use server environment when left blank" })),
-      field("API key environment variable", input(draft.api_key_env, (value) => { draft.api_key_env = value; }, { placeholder: "Optional provider credential variable" })),
+      field("API key", input(draft.api_key, (value) => { draft.api_key = value; }, { type: "password", placeholder: "Session key (optional)" })),
+      field("API key environment variable", input(draft.api_key_env, (value) => { draft.api_key_env = value; }, { placeholder: keyHint || "Optional provider credential variable" })),
       button(advanced ? "Hide settings" : "Advanced settings", () => { advanced = !advanced; draw(); }, "text-button"),
     );
     if (advanced) {
@@ -693,6 +697,13 @@ function modelEditor(existing, commit, title = "Configure model") {
   });
 }
 
+function credentialBadge(model) {
+  if (model.provider === "replay") return element("span", "Replay", "badge");
+  const env = model.api_key_env || defaultKeyEnv[model.provider];
+  const label = model.api_key ? "Session key" : env ? `Env: ${env}` : "No key";
+  return element("span", label, "badge credential-badge");
+}
+
 function renderModels() {
   const list = $("models");
   list.replaceChildren();
@@ -708,7 +719,7 @@ function renderModels() {
       button("×", () => { models.splice(index, 1); saveProfiles(); renderModels(); }, "icon-btn", `Remove model ${model.id}`),
     );
     row.append(element("strong", model.id), actions);
-    card.append(row, element("small", model.model ? `${model.provider} · ${model.model}` : "Replay fixture"));
+    card.append(row, element("small", model.model ? `${model.provider} · ${model.model}` : "Replay fixture"), credentialBadge(model));
     list.append(card);
   });
   if (!models.length) list.append(element("p", "Add a model to run this benchmark."));
@@ -721,6 +732,7 @@ function renderModels() {
     const row = element("div", undefined, "model-card");
     row.append(element("strong", label), element("small", auxiliary[key]?.id || "Required by this benchmark"),
       button(auxiliary[key] ? "Edit model" : "Configure model", () => modelEditor(auxiliary[key], (model) => { auxiliary[key] = model; }, label)));
+    if (auxiliary[key]) row.append(credentialBadge(auxiliary[key]));
     if (!required) row.append(button("Remove model", () => { delete auxiliary[key]; saveProfiles(); renderModels(); }, "text-button"));
     $("auxiliary").append(row);
   }
@@ -874,19 +886,34 @@ function openReviewQueue() {
   const dialog = $("review-queue");
   const content = $("review-item");
   const blind = $("review-blind");
-  function display(noteText = "") {
+  const notes = new Map();
+  const entryKey = ({ model, row, grade }) => JSON.stringify([model.id, rowKey(row), grade.review_key]);
+  let order = [];
+  function resetOrder() {
+    order = pendingReviews(displayedReport).map(entryKey);
+    if (blind.checked) {
+      for (let i = order.length - 1; i > 0; i -= 1) {
+        const swap = Math.floor(Math.random() * (i + 1));
+        [order[i], order[swap]] = [order[swap], order[i]];
+      }
+    }
+    display();
+  }
+  function display() {
     dialog.classList.toggle("blind-review", blind.checked);
     const pending = displayedReport ? pendingReviews(displayedReport) : [];
-    const entry = pending[0];
+    const byKey = new Map(pending.map((entry) => [entryKey(entry), entry]));
+    order = order.filter((key) => byKey.has(key));
+    const key = order[0];
+    const entry = byKey.get(key);
     content.replaceChildren(element("p", `${pending.length} pending rating${pending.length === 1 ? "" : "s"}`));
     dialog.onkeydown = null;
-    blind.onchange = () => display();
     if (!entry) return;
     const { model, row, grade } = entry;
     const heading = `${row.case_id} · Trial ${row.repetition}${blind.checked ? "" : ` · ${model.id}`}`;
     const responses = element("div", undefined, "report-case");
     trialContents({ ...row, grades: [] }, responses);
-    const note = input(noteText, () => {}, { rows: 2 });
+    const note = input(notes.get(key), (value) => notes.set(key, value), { rows: 2 });
     note.maxLength = 2000;
     const actions = element("div", undefined, "actions review-quick");
     const errorMessage = element("p", undefined, "review-error");
@@ -899,6 +926,7 @@ function openReviewQueue() {
       errorMessage.hidden = true;
       try {
         if (await saveRating(model, row, grade, score, note.value)) {
+          notes.delete(key);
           display();
           content.querySelector(".review-quick button")?.focus();
         }
@@ -910,18 +938,43 @@ function openReviewQueue() {
       }
     }
     for (const [key, text, value] of ratings) actions.append(button(`${text} (${key})`, () => gradeTrial(value)));
-    content.append(element("h3", heading), element("p", grade.rubric), responses, field("Queue review note", note), actions, errorMessage);
+    function skip() {
+      if (savingReview) return;
+      if (order.length === 1) dialog.close();
+      else {
+        order.push(order.shift());
+        display();
+        content.querySelector(".review-skip")?.focus();
+      }
+    }
+    actions.append(button("Skip (S)", skip, "btn btn-small review-skip"));
+    const custom = input("", () => {}, { type: "number" });
+    custom.min = "0";
+    custom.max = "1";
+    custom.required = true;
+    const customRow = element("div", undefined, "review-custom");
+    customRow.append(field("Custom score", custom), button("Save custom score", () => {
+      if (custom.reportValidity()) gradeTrial(Number(custom.value));
+    }));
+    content.append(element("h3", heading), element("p", grade.rubric),
+      element("p", `Pass threshold: ${percent(grade.pass_threshold ?? 1)}`),
+      responses, field("Queue review note", note), actions, customRow, errorMessage);
     dialog.onkeydown = (event) => {
       if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.target.matches("input, textarea, select")) return;
+      if (event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        skip();
+        return;
+      }
       const rating = ratings.find(([key]) => key === event.key.toLowerCase());
       if (rating) {
         event.preventDefault();
         gradeTrial(rating[2]);
       }
     };
-    blind.onchange = () => display(note.value);
   }
-  display();
+  blind.onchange = resetOrder;
+  resetOrder();
   dialog.showModal();
 }
 
@@ -1030,6 +1083,10 @@ function renderReport(report, preserve = false) {
     }
   } else {
     actions.append(button("Download JSON", () => download("benchmark.report.json", report)));
+    actions.append(button("Download CSV", handle(async () => {
+      const blob = await api("/v1/reports/export.csv", "POST", { report }, "blob");
+      downloadBlob("benchmark-results.csv", blob);
+    })));
   }
   const pending = pendingReviews(report).length;
   if (pending) actions.append(button(`Review pending (${pending})`, openReviewQueue));
@@ -1056,10 +1113,21 @@ function renderReport(report, preserve = false) {
     summary.append(card);
   }
   output.append(summary);
+  const repeatRows = report.models.filter((model) => model.repeat_statistics).map(({ id, repeat_statistics: stats }) => [
+    id, stats.k, `${stats.complete_cases} / ${stats.total_cases}`, decimal(stats.mean_score_stddev, 3),
+    percent(stats.pass_at_k), percent(stats.pass_all_k),
+    stats.pass_at_k_ci95?.map(percent).join(" – ") || "—",
+  ]);
+  if (repeatRows.length) {
+    const reliability = panel("Repeat reliability", "Uses cases with a score on every repetition.");
+    reliability.append(table(["Model", "Repeats", "Complete cases", "Mean score SD", "Pass@k", "Pass every repeat", "Pass@k 95% CI"], repeatRows));
+    output.append(reliability);
+  }
   if (report.comparisons.length) {
     const comparisons = panel("Model comparison", "Paired trials with scores from both models.");
-    comparisons.append(table(["Baseline", "Model", "Pairs", "Mean delta", "Wins", "Ties", "Losses"], report.comparisons.map((row) =>
-      [row.baseline, row.model, row.paired_trials, decimal(row.mean_score_delta, 3), row.wins, row.ties, row.losses])));
+    comparisons.append(table(["Baseline", "Model", "Pairs", "Mean delta", "Wins", "Ties", "Losses", "Sign test p"], report.comparisons.map((row) =>
+      [row.baseline, row.model, row.paired_trials, decimal(row.mean_score_delta, 3), row.wins, row.ties, row.losses,
+        row.significance?.p_value == null ? "—" : row.significance.p_value.toPrecision(3)])));
     output.append(comparisons);
   }
   const usage = panel("Model calls and token usage", "Token counts depend on what the provider reports.");
@@ -1094,8 +1162,12 @@ function renderReport(report, preserve = false) {
 }
 
 function download(name, data) {
+  downloadBlob(name, new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" }));
+}
+
+function downloadBlob(name, blob) {
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" }));
+  link.href = URL.createObjectURL(blob);
   link.download = name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 2000);
@@ -1113,6 +1185,23 @@ async function readReport(file, limit = 64 * 1024 * 1024) {
     throw new Error("Select a version 1 BenchBuilder report.");
   }
   return report;
+}
+
+function reportDiffMetric(metric, values) {
+  const count = metric === "errors";
+  const latency = metric.endsWith("_ms");
+  function format(value, change = false) {
+    if (value == null) return "—";
+    const sign = change && value > 0 ? "+" : "";
+    if (count) return `${sign}${value.toFixed(0)}`;
+    if (latency) return `${sign}${value.toFixed(1)} ms`;
+    return change ? `${sign}${(value * 100).toFixed(1)} pp` : percent(value);
+  }
+  const direction = values.delta * (count || latency ? -1 : 1);
+  const state = direction > 0 ? "diff-good" : direction < 0 ? "diff-bad" : "";
+  const delta = element("span", format(values.delta, true), state);
+  if (state) delta.title = direction > 0 ? "Improvement" : "Regression";
+  return [metric, format(values.before), format(values.after), delta];
 }
 
 function compareReports() {
@@ -1141,7 +1230,7 @@ function compareReports() {
       const group = element("section");
       group.append(element("h3", model.model, "report-case"));
       group.append(table(["Metric", "Baseline", "Candidate", "Delta"], Object.entries(model.metrics)
-        .map(([metric, values]) => [metric, decimal(values.before, 3), decimal(values.after, 3), decimal(values.delta, 3)])));
+        .map(([metric, values]) => reportDiffMetric(metric, values))));
       if (model.trials.length) {
         const trialLabel = (trial) => trial ? `${trial.status} · ${percent(trial.score)}` : "—";
         group.append(table(["Case", "Trial", "Baseline", "Candidate", "Change"], model.trials.map((row) =>
@@ -1163,7 +1252,7 @@ async function importDefinition(data) {
 
 async function runBenchmark() {
   if (active) return;
-  if (!$("repeats").reportValidity() || !$("concurrency").reportValidity()) return;
+  if (!["repeats", "concurrency", "model-concurrency"].every((id) => $(id).reportValidity())) return;
   active = true;
   $("run").disabled = true;
   try {
@@ -1171,6 +1260,7 @@ async function runBenchmark() {
       benchmark: definition(), models, ...auxiliary,
       options: {
         repetitions: Number($("repeats").value), concurrency: Number($("concurrency").value),
+        model_concurrency: Number($("model-concurrency").value),
         include_transcripts: $("transcripts").checked,
       },
     };
@@ -1298,6 +1388,7 @@ function initialize() {
     auxiliary = {};
     $("repeats").value = 1;
     $("concurrency").value = 4;
+    $("model-concurrency").value = 2;
     $("transcripts").checked = true;
     load(sample.benchmark);
     scheduleDraft();

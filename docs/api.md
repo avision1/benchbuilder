@@ -22,8 +22,9 @@ JSON requests need `Content-Type: application/json` and may be up to 8 MiB. Erro
 | `POST /v1/runs/{id}/reviews` | Apply manual ratings and return a revised report |
 | `POST /v1/reports/reviews` | Accepts `{ "report": {...}, "ratings": [...] }` and returns a revised report without creating a run |
 | `POST /v1/reports/diff` | Accepts `{ "baseline": {...}, "candidate": {...} }` and returns the same diff as the CLI |
+| `POST /v1/reports/export.csv` | Accepts `{ "report": {...} }` and returns a downloadable per-trial CSV |
 
-Run statuses are `queued`, `running`, `completed`, `cancelled`, and `failed`. A completed run can contain individual trial errors. Each entry in `models` includes an `id` and the counters `completed`, `total`, `passed`, `failed`, `errors`, `pending_review`, and `cancelled`. The two stateless report endpoints accept up to 65 MiB of JSON.
+Run statuses are `queued`, `running`, `completed`, `cancelled`, and `failed`. A completed run can contain individual trial errors. Each entry in `models` includes an `id` and the counters `completed`, `total`, `passed`, `failed`, `errors`, `pending_review`, and `cancelled`. The stateless report endpoints accept up to 65 MiB of JSON.
 
 ```bash
 base=http://127.0.0.1:3000
@@ -91,7 +92,7 @@ Legacy version 1 definitions with `questions`, `categorized`, `conversation`, `t
 | `method` | Fields and behavior |
 | --- | --- |
 | `exact` | `expected` string or list of acceptable strings. Comparison normalizes Unicode, case, and whitespace. |
-| `choice` | `expected` choice label. Accepts a bare letter, `(A)`, `A.`, or `A)`, with optional surrounding whitespace. Set `extract: "prefix"` to accept an explicit `Answer:` or `Choice:` label, a leading punctuated label, or a letter on its own first line. |
+| `choice` | `expected` choice label. Accepts a bare letter, `(A)`, `A.`, or `A)`, with optional surrounding whitespace or Markdown bolding. Set `extract: "prefix"` to accept an explicit `Answer:` or `Choice:` label, a leading punctuated label, or a letter on its own first line. |
 | `contains` | `expected` string or list of required substrings. Every normalized substring must occur. |
 | `excludes` | `expected` string or list of prohibited substrings. Every normalized substring must be absent. |
 | `numeric` | Numeric `expected` and optional absolute `tolerance`, default 0. The reply must parse as a finite number. Set `extract: "last_number"` to use the last decimal or scientific-notation number in the reply. Extracted numbers support comma thousands separators. Currency and percent symbols are treated as surrounding text. |
@@ -142,7 +143,7 @@ Task evaluation operates on text responses and conversational checkpoints. This 
     {"id": "baseline", "provider": "openai", "model": "YOUR_MODEL_ID", "api_key_env": "OPENAI_API_KEY"},
     {"id": "local", "provider": "openai-compatible", "base_url": "http://localhost:11434/v1", "model": "YOUR_LOCAL_MODEL_ID"}
   ],
-  "options": {"repetitions": 2, "concurrency": 4, "include_transcripts": true}
+  "options": {"repetitions": 2, "concurrency": 4, "model_concurrency": 2, "include_transcripts": true}
 }
 ```
 
@@ -155,7 +156,7 @@ Task evaluation operates on text responses and conversational checkpoints. This 
 
 Provide a direct `api_key` or the `api_key_env` name of a process variable. Runtime settings include `temperature`, `max_tokens`, `timeout_seconds` (default 45), and `retries` (default 2). Provider support for temperature and token limits varies by model. OpenAI sends `max_completion_tokens`, compatible endpoints receive `max_tokens`, and Anthropic defaults to 1024 output tokens if omitted. Use a provider/model combination that accepts the selected parameters.
 
-Configure 1–8 target models, `repetitions` from 1–10, and `concurrency` from 1–16. Defaults are one repetition, four concurrent cases, and inclusion of transcripts. Targets run in configuration order with parallel case trials within each target. The run limit is 5,000 model/case/repetition trials. Provider retries can incur extra requests and billing. Manual grading requires transcripts.
+Configure 1–8 target models, `repetitions` from 1–10 (default 1), `concurrency` from 1–16 simultaneous trials per model (default 4), and `model_concurrency` from 1–4 simultaneous target models (default 2). A run uses up to 16 trial workers in total. Each active target has an equal share of that cap, subject to its trial limit. Report options show both effective limits. Output order and baseline selection follow the order of the model list. Use `model_concurrency: 1` to run targets sequentially. The run limit is 5,000 trials. Transcripts are included by default and required for human grading. Provider retries can incur extra requests and billing.
 
 ## Score expressions
 
@@ -167,7 +168,9 @@ Overall variables include `total`, `evaluated`, `passed`, `failed`, `errors`, `r
 
 Reports contain a version, timestamp, benchmark metadata and SHA-256 of the canonical benchmark JSON, model configuration summaries, auxiliary model roles, per-case grades, and paired comparisons. Token counts cover successful calls that returned usage fields. The report records how many calls reported each token count. Latency percentiles use nearest rank on successful target calls and include retry time on those calls. Paired mean deltas subtract the baseline score from the candidate score for each valid pair.
 
-Per-trial CSV exports include total target-call latency and the available input and output token totals. Use **Load saved report** to inspect and rate an exported JSON report, then download the revised file. Use **Compare two reports** to inspect metric deltas and regressions. The browser accepts reports up to 64 MiB for review and up to 32 MiB per file for comparison.
+Per-trial CSV exports include total target-call latency and the available input and output token totals. Use **Load saved report** to inspect and rate an exported JSON report, then download revised JSON or CSV. Use **Compare two reports** to inspect metric deltas and regressions. The browser accepts reports up to 64 MiB for review and export and up to 32 MiB per file for comparison.
+
+Runs with `k > 1` repetitions report `repeat_statistics` for each model. Only cases with all `k` trials scored contribute. `pass_at_k` is the fraction of complete cases with at least one pass, `pass_all_k` is the fraction with a pass on every repeat, and `mean_score_stddev` averages each complete case's sample standard deviation. `pass_at_k_ci95` is a Wilson interval over complete cases. Model comparisons add a two-sided exact sign test over per-case mean score differences using complete paired cases and omitting ties. Intervals and p-values describe inference across cases and assume independent cases.
 
 Find each manual grade's `review_key` in the JSON report. API requests wrap an array in `ratings`. The CLI takes the array file directly with `python -m benchbuilder review results.report.json ratings.json -o reviewed.report.json`.
 

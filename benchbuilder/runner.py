@@ -14,8 +14,12 @@ from datetime import datetime, timezone
 
 from .evaluation import combined_grade, evaluate, verdict
 from .providers import Model, ProviderError, validate_model
+from .repeat_stats import paired_case_test, repeat_reliability
 from .schema import compile_benchmark, items, number, obj, require, string, summarize_requirements
 from .scoring import ScoreError, score
+
+MAX_TRIAL_WORKERS = 16
+MAX_MODEL_CONCURRENCY = 4
 
 
 def canonical(data):
@@ -37,10 +41,11 @@ def prepare(request):
         if field in request:
             validate_model(request[field], field)
     options = request.get("options", {})
-    obj(options, "options", "repetitions concurrency include_transcripts")
+    obj(options, "options", "repetitions concurrency model_concurrency include_transcripts")
     repetitions = options.get("repetitions", 1)
     number(repetitions, "options.repetitions", 1, 10, integer=True)
-    number(options.get("concurrency", 4), "options.concurrency", 1, 16, integer=True)
+    number(options.get("concurrency", 4), "options.concurrency", 1, MAX_TRIAL_WORKERS, integer=True)
+    number(options.get("model_concurrency", 2), "options.model_concurrency", 1, MAX_MODEL_CONCURRENCY, integer=True)
     require(type(options.get("include_transcripts", True)) is bool, "options.include_transcripts", "expected true or false")
     require(not required["manual"] or options.get("include_transcripts", True), "options.include_transcripts", "manual review requires transcripts")
     require(len(benchmark["cases"]) * len(ids) * repetitions <= 5000, "run", "maximum of 5000 model/case trials")
@@ -166,12 +171,14 @@ def metrics(rows):
     }
 
 
-def summarize_model(model, formulas, timing):
+def summarize_model(model, formulas, timing, repeats):
     groups = defaultdict(list)
     for row in model["cases"]:
         groups[row["category"]].append(row)
     model["metrics"] = metrics(model["cases"])
     model["metrics"]["wall_seconds"] = timing
+    if repeats > 1:
+        model["repeat_statistics"] = repeat_reliability(model["cases"], repeats)
     categories = {key: metrics(rows) for key, rows in sorted(groups.items())}
     model["categories"] = categories
     model["scores"] = {}
@@ -182,17 +189,24 @@ def summarize_model(model, formulas, timing):
             model["scores"][name] = {"value": None, "error": str(exc)}
 
 
-def comparisons(models):
+def comparisons(models, repeats):
     baseline = models[0]
     base = {(row["case_id"], row["repetition"]): row["score"] for row in baseline["cases"] if row["score"] is not None}
     output = []
     for model in models[1:]:
-        deltas = [row["score"] - base[key] for row in model["cases"]
-                  if row["score"] is not None and (key := (row["case_id"], row["repetition"])) in base]
+        deltas = []
+        case_deltas = defaultdict(list)
+        for row in model["cases"]:
+            key = (row["case_id"], row["repetition"])
+            if row["score"] is not None and key in base:
+                delta = row["score"] - base[key]
+                deltas.append(delta)
+                case_deltas[row["case_id"]].append(delta)
         output.append({
             "baseline": baseline["id"], "model": model["id"], "paired_trials": len(deltas),
             "mean_score_delta": statistics.fmean(deltas) if deltas else None,
             "wins": sum(value > 0 for value in deltas), "ties": deltas.count(0), "losses": sum(value < 0 for value in deltas),
+            "significance": paired_case_test(case_deltas, repeats),
         })
     return output
 
@@ -203,13 +217,18 @@ def run(prepared, cancelled=None, progress=None, on_trial=None):
     repeats = options.get("repetitions", 1)
     include = options.get("include_transcripts", True)
     concurrency = options.get("concurrency", 4)
+    model_limit = options.get("model_concurrency", 2)
+    parallel_models = min(len(targets), model_limit)
+    workers_per_model = min(concurrency, MAX_TRIAL_WORKERS // parallel_models)
     started = time.monotonic()
     output = {
         "report_version": 1, "created_at": datetime.now(timezone.utc).isoformat(),
         "benchmark": {"name": benchmark["name"], "type": benchmark["type"], "version": benchmark["version"],
                       "sha256": hashlib.sha256(canonical(benchmark).encode()).hexdigest(),
                       "scores": benchmark.get("scores", {})},
-        "options": {"repetitions": repeats, "concurrency": concurrency, "include_transcripts": include},
+        "options": {"repetitions": repeats, "concurrency": concurrency, "model_concurrency": model_limit,
+                    "effective_model_concurrency": parallel_models, "effective_concurrency_per_model": workers_per_model,
+                    "include_transcripts": include},
         "auxiliary_models": {key: value.metadata() for key, value in auxiliary.items()},
         "models": [],
     }
@@ -220,7 +239,7 @@ def run(prepared, cancelled=None, progress=None, on_trial=None):
     if progress:
         progress(0, total)
 
-    def execute(trial):
+    def execute(target, trial):
         nonlocal completed
         case, repeat = trial
         row = run_case(benchmark, case, target, auxiliary, repeat, cancelled, include)
@@ -233,13 +252,20 @@ def run(prepared, cancelled=None, progress=None, on_trial=None):
                     progress(completed, total)
         return row
 
-    with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        for target in targets:
-            model_start = time.monotonic()
-            model = {**target.metadata(), "cases": list(pool.map(execute, trials))}
-            summarize_model(model, formulas, time.monotonic() - model_start)
-            output["models"].append(model)
-    output["comparisons"] = comparisons(output["models"])
+    def execute_model(target):
+        model_start = time.monotonic()
+        with ThreadPoolExecutor(max_workers=workers_per_model) as pool:
+            cases = list(pool.map(lambda trial: execute(target, trial), trials))
+        model = {**target.metadata(), "cases": cases}
+        summarize_model(model, formulas, time.monotonic() - model_start, repeats)
+        return model
+
+    if parallel_models == 1:
+        output["models"] = [execute_model(target) for target in targets]
+    else:
+        with ThreadPoolExecutor(max_workers=parallel_models) as pool:
+            output["models"] = list(pool.map(execute_model, targets))
+    output["comparisons"] = comparisons(output["models"], repeats)
     output["wall_seconds"] = time.monotonic() - started
     return output
 
@@ -247,6 +273,8 @@ def run(prepared, cancelled=None, progress=None, on_trial=None):
 def apply_reviews(report, ratings):
     """Apply human ratings to manual grades and recalculate aggregates."""
     require(isinstance(report, dict) and report.get("report_version") == 1, "report", "expected a version 1 report")
+    repeats = report.get("options", {}).get("repetitions", 1)
+    number(repeats, "report.options.repetitions", 1, 10, integer=True)
     updated = copy.deepcopy(report)
     index = {}
     categories = set()
@@ -292,6 +320,6 @@ def apply_reviews(report, ratings):
                 for grade in row["grades"]:
                     refresh(grade)
                 row["status"], row["score"] = _result_status(row["grades"])
-        summarize_model(model, formulas, model["metrics"]["wall_seconds"])
-    updated["comparisons"] = comparisons(updated["models"])
+        summarize_model(model, formulas, model["metrics"]["wall_seconds"], repeats)
+    updated["comparisons"] = comparisons(updated["models"], repeats)
     return updated

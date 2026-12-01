@@ -13,6 +13,7 @@ NUMBER = re.compile(r"(?<![\w.])[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\
 EXPLICIT_CHOICE = re.compile(r"\s*(?:ANSWER|CHOICE)\s*:\s*(?:\(([A-Z])\)|([A-Z])(?=$|[.)\s]))")
 LEADING_CHOICE = re.compile(r"\s*(?:\(([A-Z])\)|([A-Z])(?=[.)]|[^\S\n]*(?:\n|$)))")
 WHOLE_CHOICE = re.compile(r"\s*(?:\(([A-Z])\)|([A-Z])[.)]?)\s*")
+BOLD_CHOICE = re.compile(r"(\*\*|__)(\([A-Z]\)|[A-Z][.)]?|(?:ANSWER|CHOICE):?)\1")
 
 def normalized(text):
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
@@ -90,7 +91,7 @@ def evaluate(rule, context, chat, review_key):
         return judge_grade(rule, context, chat)
 
     if method == "choice":
-        text = actual.upper()
+        text = BOLD_CHOICE.sub(r"\2", actual.upper())
         match = ((EXPLICIT_CHOICE.match(text) or LEADING_CHOICE.match(text)) if rule.get("extract")
                  else WHOLE_CHOICE.fullmatch(text))
         label = (match[1] or match[2]) if match else None

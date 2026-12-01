@@ -203,7 +203,9 @@ class BrowserSmoke(unittest.TestCase):
             expect(page.get_by_role("heading", name="Benchmark builder")).to_be_visible()
             expect(page.locator(".type-tile")).to_have_count(5)
             button(page, "Load offline demo").click()
+            page.get_by_label("Repeats").fill("2")
             button(page, "Run benchmark").click()
+            expect(page.get_by_role("heading", name="Repeat reliability")).to_be_visible()
             expect(page.get_by_role("heading", name="Model comparison")).to_be_visible()
             expect(page.get_by_text("43.75", exact=True)).to_be_visible()
             with page.expect_download() as download:
@@ -232,11 +234,16 @@ class BrowserSmoke(unittest.TestCase):
             })
             regressed = json.loads(json.dumps(report))
             regressed["models"][0]["cases"][0].update(status="fail", score=0)
+            regressed["models"][0]["metrics"].update(accuracy=0.75, errors=1, p95_latency_ms=100)
             editor.get_by_label("Candidate report").set_input_files({
                 "name": "candidate.json", "mimeType": "application/json", "buffer": json.dumps(regressed).encode(),
             })
             button(page, "Compare reports").click()
             expect(page.get_by_text("1 regression", exact=True)).to_be_visible()
+            expect(page.locator("#report-diff").get_by_text("75.0%", exact=True)).to_be_visible()
+            expect(page.locator("#report-diff .diff-bad").get_by_text("-25.0 pp", exact=True)).to_be_visible()
+            expect(page.locator("#report-diff .diff-bad").get_by_text("+1", exact=True)).to_be_visible()
+            expect(page.locator("#report-diff").get_by_text("100.0 ms", exact=True)).to_be_visible()
             button(page, "Close comparison").click()
 
             button(page, "Builder").click()
@@ -274,6 +281,8 @@ class BrowserSmoke(unittest.TestCase):
             button(page, "Remove model candidate").click()
             button(page, "+ Add model").click()
             editor.get_by_label("Model alias").fill("local-fixture")
+            editor.get_by_label("Provider preset").select_option(label="Gemini")
+            expect(editor.get_by_label("API key environment variable")).to_have_attribute("placeholder", "GEMINI_API_KEY")
             editor.get_by_label("Provider preset").select_option(label="Ollama")
             expect(editor.get_by_label("Provider", exact=True)).to_have_value("openai-compatible")
             expect(editor.get_by_label("API base URL")).to_have_value("http://localhost:11434/v1")
@@ -284,13 +293,16 @@ class BrowserSmoke(unittest.TestCase):
             expect(editor.get_by_text("Connection OK", exact=False)).to_be_visible()
             button(page, "Save changes").click()
             expect(editor).not_to_be_visible()
+            expect(page.get_by_text("Session key", exact=True)).to_be_visible()
             assert "local-test-key" not in page.evaluate("localStorage.getItem('benchbuilder.draft.v1') || ''")
             profile_page = context.new_page()
             profile_page.goto(base)
+            expect(profile_page.get_by_text("No key", exact=True)).to_be_visible()
             button(profile_page, "Edit model local-fixture").click()
             expect(profile_page.get_by_label("API base URL")).to_have_value(model_url + "/v1")
             expect(profile_page.get_by_label("API key", exact=True)).to_have_value("")
             profile_page.close()
+            page.get_by_label("Repeats").fill("1")
             button(page, "Run benchmark").click()
             expect(page.get_by_role("heading", name="local-fixture case results")).to_be_visible()
             with page.expect_download() as download:
@@ -334,6 +346,31 @@ class BrowserSmoke(unittest.TestCase):
                 button(page, "Download JSON").click()
             revised = json.loads(download.value.path().read_bytes())
             assert revised["models"][0]["cases"][1]["grades"][0]["note"] == "Scored after reopening the report."
+
+            unseen = json.loads(pending)
+            another = json.loads(pending)["models"][0]
+            another["id"] = "other-model"
+            another["cases"][1]["case_id"] = "other-answer"
+            another["cases"][1]["grades"][0]["pass_threshold"] = 0.75
+            unseen["models"].append(another)
+            page.locator("#report-file").set_input_files({
+                "name": "unseen.report.json", "mimeType": "application/json", "buffer": json.dumps(unseen).encode(),
+            })
+            page.evaluate("Math.random = () => 0")
+            button(page, "Review pending (2)").click()
+            expect(queue.get_by_role("heading", name="other-answer · Trial 1", exact=True)).to_be_visible()
+            expect(queue.get_by_text("Pass threshold: 75.0%", exact=True)).to_be_visible()
+            queue.get_by_role("button", name="Skip (S)", exact=True).click()
+            expect(queue.get_by_role("heading", name="case-2 · Trial 1", exact=True)).to_be_visible()
+            queue.get_by_role("button", name="Skip (S)", exact=True).click()
+            queue.get_by_label("Custom score").fill("0.85")
+            queue.get_by_role("button", name="Save custom score", exact=True).click()
+            expect(queue.get_by_text("1 pending rating", exact=True)).to_be_visible()
+            button(page, "Close queue").click()
+            with page.expect_download() as download:
+                button(page, "Download CSV").click()
+            csv_text = download.value.path().read_text()
+            assert "other-model,other-answer,explanation,1,pass,0.85" in csv_text
 
             request = page.request
             payload = {"benchmark": {

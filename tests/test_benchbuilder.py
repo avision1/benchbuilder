@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import unittest
+from collections import defaultdict
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -14,6 +15,7 @@ from urllib.error import HTTPError
 from benchbuilder.evaluation import evaluate
 from benchbuilder.library import csv_report, demo, questions_from_csv, template
 from benchbuilder.providers import Model, ProviderError, Reply
+from benchbuilder.repeat_stats import paired_case_test, repeat_reliability
 from benchbuilder.report_diff import diff_reports
 from benchbuilder.runner import apply_reviews, prepare, prompt_with_choices, run
 from benchbuilder.schema import KINDS, ValidationError, compile_benchmark, strict_json
@@ -40,6 +42,9 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(output["comparisons"][0]["losses"], 4)
         self.assertEqual(output["comparisons"][0]["paired_trials"], 8)
         self.assertEqual(output["models"][1]["metrics"]["accuracy"], 0.5)
+        self.assertEqual(output["models"][1]["repeat_statistics"]["pass_at_k"], 0.5)
+        self.assertEqual(output["models"][1]["repeat_statistics"]["pass_all_k"], 0.5)
+        self.assertEqual(output["comparisons"][0]["significance"]["p_value"], 0.5)
         self.assertNotIn("transcript", output["models"][0]["cases"][0])
         self.assertEqual(len(output["benchmark"]["sha256"]), 64)
         self.assertEqual(len(csv_report(output).splitlines()), 17)
@@ -94,6 +99,27 @@ class BenchmarkTests(unittest.TestCase):
         model = run(prepare(request), stopped)["models"][0]
         self.assertEqual(model["metrics"]["cancelled"], 4)
         self.assertEqual(model["metrics"]["coverage"], 0)
+
+    def test_targets_overlap_and_keep_configured_report_order(self):
+        request = demo()
+        request["options"] = {"concurrency": 1, "model_concurrency": 2}
+        ready = threading.Barrier(2, timeout=3)
+        calls = defaultdict(list)
+
+        def run_fixture(_benchmark, case, target, _auxiliary, repetition, _cancelled, _include):
+            alias = target.config["id"]
+            calls[alias].append(case["id"])
+            if len(calls[alias]) == 1:
+                ready.wait()
+            return {"case_id": case["id"], "category": case.get("category", "uncategorized"), "repetition": repetition, "weight": 1,
+                    "calls": [], "grades": [], "status": "pass", "score": 1}
+
+        with patch("benchbuilder.runner.run_case", side_effect=run_fixture):
+            report = run(prepare(request))
+        self.assertEqual([model["id"] for model in report["models"]], ["reference", "candidate"])
+        self.assertEqual(calls["reference"], calls["candidate"])
+        self.assertEqual(report["options"]["effective_model_concurrency"], 2)
+        self.assertEqual(report["options"]["effective_concurrency_per_model"], 1)
 
     def test_validation_rejects_invalid_shapes(self):
         for source in ('{"x":1,"x":2}', "NaN", "1e1000"):
@@ -196,6 +222,10 @@ class EvaluatorTests(unittest.TestCase):
             ({"method": "numeric", "expected": 1250.5, "extract": "last_number"}, "Total is $1,250.50.", "pass"),
             ({"method": "numeric", "expected": 42}, "Answer: $42", "fail"),
             ({"method": "choice", "expected": "B", "extract": "prefix"}, "Answer: B. 23", "pass"),
+            ({"method": "choice", "expected": "B"}, "**B**", "pass"),
+            ({"method": "choice", "expected": "B", "extract": "prefix"}, "**B.** 23", "pass"),
+            ({"method": "choice", "expected": "B", "extract": "prefix"}, "**Answer:** B", "pass"),
+            ({"method": "choice", "expected": "B", "extract": "prefix"}, "__Choice:__ __(B)__", "pass"),
             ({"method": "choice", "expected": "B", "extract": "prefix"}, "Choice: B because it is correct", "pass"),
             ({"method": "choice", "expected": "B", "extract": "prefix"}, "B\nHere is why.", "pass"),
             ({"method": "choice", "expected": "I", "extract": "prefix"}, "I think the answer is B", "fail"),
@@ -218,6 +248,34 @@ class EvaluatorTests(unittest.TestCase):
                          {"answer": "42"}, chat, "turn-1")
         self.assertEqual(grade["score"], 0.85)
         self.assertEqual([payload["reference_answer"] for _, payload in calls], ["42", "42"])
+
+class RepeatStatisticsTests(unittest.TestCase):
+    def test_reliability_uses_only_complete_scored_cases(self):
+        rows = [
+            {"case_id": id, "status": status, "score": score}
+            for id, status, score in [
+                ("variable", "pass", 1), ("variable", "fail", 0),
+                ("consistent", "pass", 1), ("consistent", "pass", 1),
+                ("missing", "pass", 1), ("missing", "error", None),
+            ]
+        ]
+        stats = repeat_reliability(rows, 2)
+        self.assertEqual(stats["complete_cases"], 2)
+        self.assertEqual(stats["total_cases"], 3)
+        self.assertAlmostEqual(stats["mean_score_stddev"], 0.3535533905932738)
+        self.assertEqual(stats["pass_at_k"], 1)
+        self.assertEqual(stats["pass_all_k"], 0.5)
+        self.assertAlmostEqual(stats["pass_at_k_ci95"][1], 1)
+
+    def test_paired_sign_test_counts_cases_not_repetitions(self):
+        differences = {f"case-{index}": [0.5, 0.5] for index in range(6)}
+        differences.update(tie=[0, 0], incomplete=[-1])
+        test = paired_case_test(differences, 2)
+        self.assertEqual(test["paired_cases"], 7)
+        self.assertEqual(test["non_tied_cases"], 6)
+        self.assertEqual(test["p_value"], 0.03125)
+        self.assertIsNone(paired_case_test({"tie": [0, 0]}, 2)["p_value"])
+
 
 class FormulaTests(unittest.TestCase):
     def test_conditional_category_formula_is_lazy(self):
@@ -350,6 +408,10 @@ class HttpTests(unittest.TestCase):
         })
         self.assertEqual(response, 200)
         self.assertEqual(after["models"][0]["cases"][0]["status"], "pass")
+        response, headers, data = self.http("POST", "/v1/reports/export.csv", {"report": after})
+        self.assertEqual(response, 200)
+        self.assertIn(b"Content-Type: text/csv", headers)
+        self.assertIn(b"reader,explain,writing,1,pass,1.0", data)
         response, _, diff = self.http("POST", "/v1/reports/diff", {"baseline": after, "candidate": before})
         self.assertEqual(response, 200)
         self.assertEqual(diff["regressions"], 1)

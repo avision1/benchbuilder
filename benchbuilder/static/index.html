@@ -55,7 +55,8 @@
             <div id="auxiliary"></div>
             <div class="run-options">
               <label>Repeats<input id="repeats" type="number" min="1" max="10" value="1" required></label>
-              <label>Concurrency<input id="concurrency" type="number" min="1" max="16" value="4" required></label>
+              <label>Trials per model<input id="concurrency" type="number" min="1" max="16" value="4" required></label>
+              <label>Models at once<input id="model-concurrency" type="number" min="1" max="4" value="2" required></label>
             </div>
             <label class="checkbox"><input id="transcripts" type="checkbox" checked> Include transcripts in report</label>
             <div class="run-actions"><button class="btn btn-primary" id="run" type="button">Run benchmark <span aria-hidden="true">→</span></button><button class="btn" id="validate" type="button">Validate</button></div>

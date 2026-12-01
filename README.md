@@ -71,9 +71,12 @@ python -m benchbuilder diff baseline.report.json results.report.json --fail-on-r
 - **Mean score** averages the scores across evaluated trials. **Weighted score** applies case weights. Both can reflect partial credit.
 - Category reports break out the same quality metrics. Target latency percentiles, token usage by model role, per-case grades, and optional transcripts support debugging.
 - Multi-model runs use the first model as the baseline. Paired comparisons use the same case and repetition when both models returned a score. The **Case × model** matrix opens side-by-side replies and grades for a selected trial. **Disagreements only** shows trials with differing statuses or scores.
+- Compare target models concurrently and cap simultaneous trials per model. Repeated runs show how often a model succeeds at least once or on every repeat, along with score variability, a case-level confidence interval, and a paired sign test.
 - Score formulas can combine overall and category metrics. For example, `100 * weighted_score if coverage >= 0.9 else 0`. Manual ratings recalculate formulas and comparisons without another model call.
 
-The browser saves the benchmark draft and non-secret HTTP model profiles locally for that browser and server origin. Direct model keys and replay fixtures stay in the current tab. The localhost server keeps up to ten runs in memory. Use **Load saved report** to inspect or rate a downloaded report, or **Compare two reports** for regression tracking. The review queue supports optional alias hiding, notes, and quick ratings with `1` (full credit), `P` (half credit), and `0` (no credit).
+The browser saves the benchmark draft and non-secret HTTP model profiles locally for that browser and server origin. Direct model keys and replay fixtures stay in the current tab. Credential badges show whether the model uses an environment variable or a session key. The localhost server keeps up to ten runs in memory. Use **Load saved report** to inspect or rate a downloaded report and export it as JSON or CSV. Use **Compare two reports** for regression tracking.
+
+The review queue shows each passing threshold and supports notes, custom scores, and skipping. Blind mode hides model aliases and shuffles the pending items. Use `1` for full credit, `P` for half credit, `0` for no credit, and `S` to skip.
 
 Model keys are omitted from generated reports. Prompts and replies can appear in transcripts or evaluation details, and a remote judge or follow-up model receives the context required for its role.
 
