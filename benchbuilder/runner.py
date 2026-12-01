@@ -13,6 +13,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 
 from .evaluation import combined_grade, evaluate, verdict
+from .pairwise import run_pairwise
 from .providers import Model, ProviderError, validate_model
 from .repeat_stats import paired_case_test, repeat_reliability
 from .schema import compile_benchmark, items, number, obj, require, string, summarize_requirements
@@ -36,6 +37,7 @@ def prepare(request):
         validate_model(model, f"models[{i}]")
         require(model["id"] not in ids, "models", "duplicate model ID")
         ids.add(model["id"])
+    require("pairwise" not in benchmark or len(ids) == 2, "models", "pairwise runs require exactly two target models")
     for field, requirement in (("judge", "judge"), ("follow_up_model", "follow_up")):
         require(not required[requirement] or field in request, field, "required by the benchmark")
         if field in request:
@@ -65,6 +67,8 @@ def prompt_with_choices(turn, text):
 
 
 def _result_status(grades):
+    if not grades:
+        return "ungraded", None
     if any(grade["score"] is None for grade in grades):
         return "review", None
     return (
@@ -158,6 +162,7 @@ def metrics(rows):
     return {
         "total": total, "evaluated": count, "passed": passed, "failed": count - passed,
         "errors": errors, "review_pending": sum(row["status"] == "review" for row in rows),
+        "ungraded": sum(row["status"] == "ungraded" for row in rows),
         "cancelled": sum(row["status"] == "cancelled" for row in rows),
         "accuracy": passed / count if count else None, "pass_rate": passed / total if total else 0,
         "coverage": count / total if total else 0, "error_rate": errors / total if total else 0,
@@ -211,11 +216,12 @@ def comparisons(models, repeats):
     return output
 
 
-def run(prepared, cancelled=None, progress=None, on_trial=None):
+def run(prepared, cancelled=None, progress=None, on_trial=None, on_match=None):
     benchmark, formulas, targets, auxiliary, options = prepared
     cancelled = cancelled if cancelled is not None else threading.Event()
     repeats = options.get("repetitions", 1)
     include = options.get("include_transcripts", True)
+    pairwise = benchmark.get("pairwise")
     concurrency = options.get("concurrency", 4)
     model_limit = options.get("model_concurrency", 2)
     parallel_models = min(len(targets), model_limit)
@@ -233,7 +239,7 @@ def run(prepared, cancelled=None, progress=None, on_trial=None):
         "models": [],
     }
     trials = [(case, repeat) for case in benchmark["cases"] for repeat in range(1, repeats + 1)]
-    total = len(trials) * len(targets)
+    total = len(trials) * (len(targets) + bool(pairwise))
     completed = 0
     lock = threading.Lock()
     if progress:
@@ -242,7 +248,7 @@ def run(prepared, cancelled=None, progress=None, on_trial=None):
     def execute(target, trial):
         nonlocal completed
         case, repeat = trial
-        row = run_case(benchmark, case, target, auxiliary, repeat, cancelled, include)
+        row = run_case(benchmark, case, target, auxiliary, repeat, cancelled, include or bool(pairwise))
         if progress or on_trial:
             with lock:
                 completed += 1
@@ -266,6 +272,22 @@ def run(prepared, cancelled=None, progress=None, on_trial=None):
         with ThreadPoolExecutor(max_workers=parallel_models) as pool:
             output["models"] = list(pool.map(execute_model, targets))
     output["comparisons"] = comparisons(output["models"], repeats)
+    if pairwise:
+        def match_done(status):
+            nonlocal completed
+            with lock:
+                completed += 1
+                if on_match:
+                    on_match(status)
+                if progress:
+                    progress(completed, total)
+
+        output["pairwise"] = run_pairwise(pairwise, output["models"], auxiliary.get("judge"),
+                                          cancelled, concurrency, match_done)
+        if not include:
+            for model in output["models"]:
+                for row in model["cases"]:
+                    del row["transcript"]
     output["wall_seconds"] = time.monotonic() - started
     return output
 

@@ -80,6 +80,19 @@ The review queue shows each passing threshold and supports notes, custom scores,
 
 Model keys are omitted from generated reports. Prompts and replies can appear in transcripts or evaluation details, and a remote judge or follow-up model receives the context required for its role.
 
+## Blind A/B comparisons
+
+Use **Pairwise A/B grading** to compare replies from exactly two target models. Choose **Human review** or **Model judge**, enter a comparison rubric, and run the suite. BenchBuilder randomizes which model appears as A and B for each matched trial. You can keep ordinary case evaluations or use the suite solely for pairwise grading.
+
+Open **Load A/B demo** in the browser to try human grading without keys. Choose **A wins**, **B wins**, or **Tie** in the blind review dialog. Results show wins, ties, losses, win rates, and Elo. The review dialog hides model aliases. The exported report records the assignments so decisions can be audited and resumed.
+
+```bash
+python -m benchbuilder demo --pairwise -o pairwise.report.json
+python -m benchbuilder review-pairs pairwise.report.json decisions.json -o reviewed.report.json
+```
+
+For judge configuration, report fields, and saved review endpoints, see the [pairwise API reference](docs/api.md#pairwise-ab-comparisons).
+
 ## Development
 
 ```bash
@@ -87,6 +100,8 @@ python -m unittest discover -s tests -v
 ```
 
 BenchBuilder uses the Python standard library at runtime and builds as a Python package. [MIT license](LICENSE).
+
+The browser UI uses native ES modules for API calls, the builder, results, and review dialogs. It runs directly from the localhost server.
 
 To run the end-to-end browser check with a local model fixture:
 

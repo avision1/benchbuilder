@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from .library import csv_report, demo, questions_from_csv, template
+from .pairwise import apply_pairwise_reviews
 from .providers import ProviderError
 from .report_diff import diff_reports
 from .runner import apply_reviews, prepare, run
@@ -61,10 +62,15 @@ def parser():
     offline = commands.add_parser("demo", help="run a fixture-based benchmark without credentials")
     offline.add_argument("-o", "--output", default="-")
     offline.add_argument("--csv", help="write per-trial CSV")
+    offline.add_argument("--pairwise", action="store_true", help="use the human A/B comparison fixture")
     review = commands.add_parser("review", help="apply human ratings to an exported JSON report")
     review.add_argument("report")
     review.add_argument("ratings")
     review.add_argument("-o", "--output", default="-")
+    pairs = commands.add_parser("review-pairs", help="apply blind A/B decisions to an exported JSON report")
+    pairs.add_argument("report")
+    pairs.add_argument("ratings")
+    pairs.add_argument("-o", "--output", default="-")
     export = commands.add_parser("export", help="export an existing JSON report to CSV")
     export.add_argument("report")
     export.add_argument("-o", "--output", default="-")
@@ -93,7 +99,7 @@ def main(argv=None):
             compile_benchmark(benchmark)
             print(f"Valid version 1 benchmark with {len(benchmark['cases'])} cases")
         elif args.command in ("demo", "run"):
-            request = demo() if args.command == "demo" else read(args.input)
+            request = demo(args.pairwise) if args.command == "demo" else read(args.input)
             if args.command == "run" and args.models:
                 config = read(args.models)
                 if not isinstance(config, dict) or "benchmark" in config:
@@ -108,6 +114,8 @@ def main(argv=None):
                 write(csv_report(report), args.csv)
         elif args.command == "review":
             write_json(apply_reviews(read(args.report), read(args.ratings)), args.output)
+        elif args.command == "review-pairs":
+            write_json(apply_pairwise_reviews(read(args.report), read(args.ratings)), args.output)
         elif args.command == "export":
             write(csv_report(read(args.report)), args.output)
         elif args.command == "diff":

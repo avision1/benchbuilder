@@ -14,6 +14,7 @@ from urllib.error import HTTPError
 
 from benchbuilder.evaluation import evaluate
 from benchbuilder.library import csv_report, demo, questions_from_csv, template
+from benchbuilder.pairwise import apply_pairwise_reviews
 from benchbuilder.providers import Model, ProviderError, Reply
 from benchbuilder.repeat_stats import paired_case_test, repeat_reliability
 from benchbuilder.report_diff import diff_reports
@@ -225,6 +226,8 @@ class EvaluatorTests(unittest.TestCase):
             ({"method": "choice", "expected": "B"}, "**B**", "pass"),
             ({"method": "choice", "expected": "B", "extract": "prefix"}, "**B.** 23", "pass"),
             ({"method": "choice", "expected": "B", "extract": "prefix"}, "**Answer:** B", "pass"),
+            ({"method": "choice", "expected": "B", "extract": "prefix"}, "**Answer: B**", "pass"),
+            ({"method": "choice", "expected": "B", "extract": "prefix"}, "**B. 23**", "pass"),
             ({"method": "choice", "expected": "B", "extract": "prefix"}, "__Choice:__ __(B)__", "pass"),
             ({"method": "choice", "expected": "B", "extract": "prefix"}, "Choice: B because it is correct", "pass"),
             ({"method": "choice", "expected": "B", "extract": "prefix"}, "B\nHere is why.", "pass"),
@@ -248,6 +251,57 @@ class EvaluatorTests(unittest.TestCase):
                          {"answer": "42"}, chat, "turn-1")
         self.assertEqual(grade["score"], 0.85)
         self.assertEqual([payload["reference_answer"] for _, payload in calls], ["42", "42"])
+
+class PairwiseTests(unittest.TestCase):
+    def test_manual_preference_maps_side_back_to_model_and_keeps_single_scores_separate(self):
+        request = demo(pairwise=True)
+        request["options"] = {"concurrency": 1}
+        with patch("benchbuilder.pairwise.secrets.randbelow", side_effect=[1, 0]):
+            original = run(prepare(request))
+        self.assertEqual(original["pairwise"]["matches"][0]["sides"], {"A": "candidate", "B": "reference"})
+        self.assertEqual(original["models"][0]["cases"][0]["status"], "ungraded")
+        self.assertIsNone(original["models"][0]["metrics"]["accuracy"])
+        revised = apply_pairwise_reviews(original, [
+            {"match_id": "match-1", "winner": "A", "note": "Better explanation."},
+            {"match_id": "match-2", "winner": "tie"},
+        ])
+        scored = revised["pairwise"]["summary"]["models"]
+        self.assertEqual(scored["candidate"]["wins"], 1)
+        self.assertEqual(scored["reference"]["losses"], 1)
+        self.assertEqual(scored["candidate"]["ties"], 1)
+        self.assertEqual(scored["candidate"]["win_rate"], 0.5)
+        self.assertGreater(scored["candidate"]["elo"], scored["reference"]["elo"])
+        self.assertEqual(original["pairwise"]["summary"]["counts"]["review"], 2)
+        self.assertIn("pairwise_opponent,pairwise_status,pairwise_result", csv_report(revised).splitlines()[0])
+
+    def test_judge_receives_anonymous_transcripts_and_can_omit_them_from_report(self):
+        request = demo(pairwise=True)
+        benchmark = request["benchmark"]
+        benchmark["cases"] = benchmark["cases"][:1]
+        benchmark["pairwise"]["method"] = "judge"
+        prompt = benchmark["cases"][0]["turns"][0]["prompt"]
+        first, second = request["models"]
+        payload = {"rubric": benchmark["pairwise"]["rubric"],
+                   "A": [{"prompt": prompt, "source": "preset", "answer": second["responses"][prompt]}],
+                   "B": [{"prompt": prompt, "source": "preset", "answer": first["responses"][prompt]}]}
+        request["judge"] = replay("judge", {json.dumps(payload, ensure_ascii=False): '{"winner":"B","reason":"More specific."}'})
+        request["options"] = {"include_transcripts": False}
+        with patch("benchbuilder.pairwise.secrets.randbelow", return_value=1):
+            report = run(prepare(request))
+        match = report["pairwise"]["matches"][0]
+        self.assertEqual((match["status"], match["winner"], match["reason"]), ("complete", "B", "More specific."))
+        self.assertEqual(report["pairwise"]["summary"]["models"]["reference"]["wins"], 1)
+        self.assertNotIn("transcript", report["models"][0]["cases"][0])
+
+    def test_pairwise_rejects_one_target_and_preserves_cancellation(self):
+        request = demo(pairwise=True)
+        with self.assertRaisesRegex(ValidationError, "exactly two"):
+            prepare({**request, "models": request["models"][:1]})
+        cancelled = threading.Event()
+        cancelled.set()
+        report = run(prepare(request), cancelled)
+        self.assertEqual(report["pairwise"]["summary"]["counts"]["cancelled"], 2)
+
 
 class RepeatStatisticsTests(unittest.TestCase):
     def test_reliability_uses_only_complete_scored_cases(self):

@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#f6f7fa">
   <title>BenchBuilder</title>
   <link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script>
+  <script type="module" src="/app.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -35,6 +35,8 @@
               <label>Description <span class="optional">(optional)</span><input id="description" maxlength="20000" placeholder="What does this benchmark measure?"></label>
               <label class="wide">System prompt <span class="optional">(optional)</span><textarea id="system" rows="2" placeholder="Instructions shared by all cases"></textarea></label>
               <label class="checkbox wide"><input id="require-categories" type="checkbox"> Require a category on each case</label>
+              <label>Pairwise A/B grading<select id="pairwise-method"><option value="">Off</option><option value="manual">Human review</option><option value="judge">Model judge</option></select></label>
+              <label id="pairwise-rubric-field" class="wide" hidden>Comparison rubric<textarea id="pairwise-rubric" rows="3" placeholder="What makes one reply better than the other?"></textarea></label>
             </div>
             <div class="cases-head"><div><h3>Test cases <span id="case-count" class="count"></span></h3></div><button class="btn btn-small" id="add-case" type="button">+ Add case</button></div>
             <div class="case-filters"><label>Search cases<input id="case-search" type="search" placeholder="Prompt or case ID"></label><label>Category<select id="case-category"></select></label></div>
@@ -60,7 +62,7 @@
             </div>
             <label class="checkbox"><input id="transcripts" type="checkbox" checked> Include transcripts in report</label>
             <div class="run-actions"><button class="btn btn-primary" id="run" type="button">Run benchmark <span aria-hidden="true">→</span></button><button class="btn" id="validate" type="button">Validate</button></div>
-            <button type="button" class="text-button demo" id="demo">Load offline demo</button>
+            <div class="actions demo"><button type="button" class="text-button" id="demo">Load offline demo</button><button type="button" class="text-button" id="pairwise-demo">Load A/B demo</button></div>
           </div>
         </aside>
       </div>
@@ -93,6 +95,13 @@
     </form>
     <label class="checkbox"><input id="review-blind" type="checkbox"> Hide model aliases</label>
     <div id="review-item"></div>
+  </dialog>
+  <dialog id="pairwise-review" class="blind-review" aria-labelledby="pairwise-review-title">
+    <form method="dialog" class="dialog-head">
+      <h2 id="pairwise-review-title">Blind A/B review</h2>
+      <button class="btn">Close A/B review</button>
+    </form>
+    <div id="pairwise-item"></div>
   </dialog>
 </body>
 </html>

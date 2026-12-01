@@ -85,7 +85,7 @@ input::placeholder, textarea::placeholder { color: #657087; }
 .model-top strong { font-size: .86rem; overflow-wrap: anywhere; }
 .model-top > div { display: flex; align-items: center; }
 .model-card small { color: var(--muted); }
-.run-options { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 15px 0 10px; }
+.run-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; gap: 10px; margin: 15px 0 10px; }
 .checkbox { display: flex; align-items: center; gap: 8px; margin: 8px 0 13px; font-weight: 500; }
 .checkbox input { width: auto; accent-color: var(--accent); }
 .run-actions .btn-primary { flex: 1; justify-content: space-between; }
@@ -123,6 +123,8 @@ dialog::backdrop { background: #18132b66; }
 .matrix-status.cancelled { background: var(--bg); color: var(--muted); }
 .review-quick { margin-top: 10px; }
 .review-custom { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 10px; }
+.pairwise-rubric { margin: 7px 0; overflow-wrap: anywhere; }
+.pairwise-reason { display: block; max-width: 420px; min-width: 130px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .review-custom input { max-width: 110px; }
 .credential-badge { align-self: start; justify-self: start; max-width: 100%; overflow-wrap: anywhere; }
 .diff-good { color: #106039; font-weight: 650; }

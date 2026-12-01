@@ -92,12 +92,17 @@ def uses_method(rule, method):
 
 
 def compile_benchmark(data):
-    obj(data, "benchmark", "version name description type system_prompt cases scores require_categories", ["version", "name", "type", "cases"])
+    obj(data, "benchmark", "version name description type system_prompt cases scores require_categories pairwise", ["version", "name", "type", "cases"])
     require(type(data["version"]) is int and data["version"] == 1, "version", "expected schema version 1")
     string(data["name"], "name", 160)
     kind = data["type"]
     require(kind in (*KINDS, "suite"), "type", "unknown benchmark type")
     require(type(data.get("require_categories", False)) is bool, "require_categories", "expected true or false")
+    if "pairwise" in data:
+        pairwise = data["pairwise"]
+        obj(pairwise, "pairwise", "method rubric", ["method", "rubric"])
+        require(pairwise["method"] in ("manual", "judge"), "pairwise.method", "expected manual or judge")
+        string(pairwise["rubric"], "pairwise.rubric")
     for key in ("description", "system_prompt"):
         if key in data:
             string(data[key], key)
@@ -149,7 +154,7 @@ def compile_benchmark(data):
                 require(check["target"] in ("final", "transcript"), sub, "expected final or transcript")
                 evaluator(check["evaluate"], sub + ".evaluate", case["turns"][-1].get("choices") if check["target"] == "final" else None)
                 graded = True
-        require(graded, path, "define at least one evaluation or task check")
+        require(graded or "pairwise" in data, path, "define at least one evaluation or task check")
     scores = data.get("scores", {})
     require(isinstance(scores, dict) and len(scores) <= 20, "scores", "expected up to 20 named formulas")
     compiled = {}
@@ -171,10 +176,11 @@ def summarize_requirements(data):
             if "evaluate" in turn:
                 rules.append(turn["evaluate"])
         rules.extend(check["evaluate"] for check in case.get("checks", []))
+    pairwise_method = data.get("pairwise", {}).get("method")
     return {
-        "judge": any(uses_method(rule, "judge") for rule in rules),
+        "judge": pairwise_method == "judge" or any(uses_method(rule, "judge") for rule in rules),
         "follow_up": follow_up,
-        "manual": any(uses_method(rule, "manual") for rule in rules),
+        "manual": pairwise_method == "manual" or any(uses_method(rule, "manual") for rule in rules),
     }
 
 

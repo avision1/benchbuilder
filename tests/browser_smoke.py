@@ -93,6 +93,60 @@ def job_report(request, base, payload):
 
 
 class BrowserSmoke(unittest.TestCase):
+    def test_pairwise_demo_can_be_reviewed_live_and_after_reopening(self):
+        with serving(create_server(0)) as base, sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=os.environ.get("CHROME_BIN"))
+            page = browser.new_page(viewport={"width": 1250, "height": 880})
+            page.set_default_timeout(8000)
+            page.on("dialog", lambda dialog: dialog.accept())
+            page.goto(base)
+            expect(page.locator(".type-tile")).to_have_count(5)
+            page.get_by_label("Pairwise A/B grading").select_option("judge")
+            expect(page.get_by_text("Judge model", exact=True)).to_be_visible()
+            page.get_by_label("Pairwise A/B grading").select_option("manual")
+            page.get_by_label("Comparison rubric").fill("Compare factual accuracy and clarity.")
+            button(page, "+ Add case").click()
+            editor = page.locator("#editor")
+            editor.get_by_label("Prompt", exact=True).fill("Summarize photosynthesis.")
+            expect(editor.get_by_label("Evaluation method")).to_have_value("")
+            button(page, "Save changes").click()
+            expect(page.locator("#case-count")).to_have_text("1")
+            button(page, "Load A/B demo").click()
+            expect(page.get_by_label("Pairwise A/B grading")).to_have_value("manual")
+            expect(page.get_by_label("Comparison rubric")).to_be_visible()
+            button(page, "Run benchmark").click()
+            expect(page.get_by_role("heading", name="Pairwise A/B")).to_be_visible()
+            button(page, "Review A/B (2)").click()
+            reviewer = page.get_by_role("dialog", name="Blind A/B review")
+            expect(reviewer.get_by_role("heading", name="Reply A")).to_be_visible()
+            expect(reviewer.get_by_role("heading", name="Reply B")).to_be_visible()
+            expect(reviewer.get_by_text("reference", exact=True)).to_have_count(0)
+            expect(reviewer.get_by_text("candidate", exact=True)).to_have_count(0)
+            reviewer.get_by_label("A/B review note").fill("More useful phrasing.")
+            reviewer.get_by_role("button", name="A wins").click()
+            expect(reviewer.get_by_text("1 pending A/B decision", exact=True)).to_be_visible()
+            button(page, "Close A/B review").click()
+            with page.expect_download() as download:
+                page.get_by_role("link", name="Download JSON").click()
+            partial = download.value.path().read_bytes()
+            partial_json = json.loads(partial)
+            decision = partial_json["pairwise"]["matches"][0]
+            self.assertEqual(decision["status"], "complete")
+            self.assertEqual(decision["note"], "More useful phrasing.")
+            page.locator("#report-file").set_input_files({
+                "name": "pairwise.report.json", "mimeType": "application/json", "buffer": partial,
+            })
+            button(page, "Review A/B (1)").click()
+            reviewer.get_by_role("button", name="Tie", exact=True).click()
+            expect(reviewer.get_by_text("0 pending A/B decisions", exact=True)).to_be_visible()
+            button(page, "Close A/B review").click()
+            with page.expect_download() as download:
+                button(page, "Download CSV").click()
+            csv_text = download.value.path().read_text()
+            self.assertIn("pairwise_opponent,pairwise_status,pairwise_result", csv_text)
+            self.assertIn(",complete,tie", csv_text)
+            browser.close()
+
     def test_author_choices_and_task_checkpoints(self):
         with serving(create_server(0)) as base, sync_playwright() as p:
             browser = p.chromium.launch(executable_path=os.environ.get("CHROME_BIN"))
@@ -364,7 +418,7 @@ class BrowserSmoke(unittest.TestCase):
             expect(queue.get_by_role("heading", name="case-2 · Trial 1", exact=True)).to_be_visible()
             queue.get_by_role("button", name="Skip (S)", exact=True).click()
             queue.get_by_label("Custom score").fill("0.85")
-            queue.get_by_role("button", name="Save custom score", exact=True).click()
+            queue.get_by_label("Custom score").press("Enter")
             expect(queue.get_by_text("1 pending rating", exact=True)).to_be_visible()
             button(page, "Close queue").click()
             with page.expect_download() as download:

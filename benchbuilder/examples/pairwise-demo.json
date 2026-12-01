@@ -1,0 +1,40 @@
+{
+  "benchmark": {
+    "version": 1,
+    "type": "suite",
+    "name": "Blind A/B writing demo",
+    "description": "Compare two replay models using human preferences.",
+    "pairwise": {
+      "method": "manual",
+      "rubric": "Prefer accurate, specific wording that answers the prompt in plain language. Choose Tie if neither reply is appreciably better."
+    },
+    "cases": [
+      {
+        "id": "plant-light",
+        "turns": [{"prompt": "Explain why plants need light in one sentence."}]
+      },
+      {
+        "id": "library-note",
+        "turns": [{"prompt": "Write a friendly one-sentence reminder to return a library book."}]
+      }
+    ]
+  },
+  "models": [
+    {
+      "id": "reference",
+      "provider": "replay",
+      "responses": {
+        "Explain why plants need light in one sentence.": "Plants use energy from light to make sugars that fuel growth.",
+        "Write a friendly one-sentence reminder to return a library book.": "A friendly reminder to return your library book when you get a chance so the next reader can enjoy it."
+      }
+    },
+    {
+      "id": "candidate",
+      "provider": "replay",
+      "responses": {
+        "Explain why plants need light in one sentence.": "Light helps plants make food.",
+        "Write a friendly one-sentence reminder to return a library book.": "Could you drop your library book off when you're next nearby?"
+      }
+    }
+  ]
+}

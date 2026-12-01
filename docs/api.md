@@ -11,6 +11,7 @@ JSON requests need `Content-Type: application/json` and may be up to 8 MiB. Erro
 | `GET /v1` | Suite and legacy types, starter templates, evaluators, providers, and formula metrics |
 | `GET /v1/templates/{name}` | Editable suite from a named starter template |
 | `GET /v1/templates/demo` | Complete offline run request with two replay models |
+| `GET /v1/templates/pairwise-demo` | Complete offline human A/B request with two replay models |
 | `POST /v1/benchmarks/validate` | Benchmark definition in, validation summary with required auxiliary roles out |
 | `POST /v1/benchmarks/import-csv` | CSV text and name in, validated question benchmark out |
 | `POST /v1/models/test` | One HTTP model configuration in, `ok` and round-trip `latency_ms` out. Sends a short test prompt with up to 16 output tokens and no retries. Provider failures return 502. |
@@ -20,11 +21,15 @@ JSON requests need `Content-Type: application/json` and may be up to 8 MiB. Erro
 | `GET /v1/runs/{id}/report` | Full JSON report after completion or cancellation |
 | `GET /v1/runs/{id}/report.csv` | Per-trial CSV |
 | `POST /v1/runs/{id}/reviews` | Apply manual ratings and return a revised report |
+| `POST /v1/runs/{id}/pairwise-reviews` | Apply human A/B decisions to a completed server run |
 | `POST /v1/reports/reviews` | Accepts `{ "report": {...}, "ratings": [...] }` and returns a revised report without creating a run |
+| `POST /v1/reports/pairwise-reviews` | Accepts `{ "report": {...}, "ratings": [...] }` and updates a saved human A/B report |
 | `POST /v1/reports/diff` | Accepts `{ "baseline": {...}, "candidate": {...} }` and returns the same diff as the CLI |
 | `POST /v1/reports/export.csv` | Accepts `{ "report": {...} }` and returns a downloadable per-trial CSV |
 
 Run statuses are `queued`, `running`, `completed`, `cancelled`, and `failed`. A completed run can contain individual trial errors. Each entry in `models` includes an `id` and the counters `completed`, `total`, `passed`, `failed`, `errors`, `pending_review`, and `cancelled`. The stateless report endpoints accept up to 65 MiB of JSON.
+
+In an A/B run, per-model progress also counts `ungraded` replies and overall progress includes the A/B phase. The optional `pairwise` progress object shows `completed`, `total`, and counts by match status.
 
 ```bash
 base=http://127.0.0.1:3000
@@ -78,12 +83,12 @@ curl -fsS "$base/v1/runs/$run_id/report.csv" -o results.csv
 
 | Object | Fields |
 | --- | --- |
-| Benchmark | Required `version` (integer 1), `name`, `type` (`suite`), and `cases` (1–500). Optional `description`, `system_prompt`, `scores` (up to 20 named expressions), and `require_categories` (boolean, default false). |
+| Benchmark | Required `version` (integer 1), `name`, `type` (`suite`), and `cases` (1–500). Optional `description`, `system_prompt`, `scores` (up to 20 named expressions), `require_categories` (boolean, default false), and `pairwise`. |
 | Case | Required unique `id` and `turns`. The optional `kind` is `questions` (default), `conversation`, or `task`. Category labels default to `uncategorized` and are required when `require_categories` is true. Optional `weight` defaults to 1. A case `system_prompt` overrides the benchmark prompt. Task cases may define `checks`. |
 | Turn | Supply exactly one of `prompt` or `follow_up`. The first turn must use `prompt`. Optional `choices` maps 2–26 uppercase single-letter labels to their display text. Optional `evaluate` grades the reply. |
 | Check | Required `name`, `target`, and `evaluate`, with optional positive `weight` (default 1). The target `final` is the final assistant reply. The target `transcript` joins all assistant replies with newlines. A judge additionally receives the structured conversation through the evaluated turn or checkpoint. |
 
-Question cases have one turn. Conversation cases have 2–20 turns. Task cases have 1–20 turns and up to 30 checkpoints. Each case needs at least one graded turn or checkpoint. Identifiers for cases, models, and score formulas use up to 80 ASCII letters, digits, dots, underscores, or hyphens and begin with a letter or digit. Category labels can contain spaces and punctuation and preserve case. Unknown fields and duplicate JSON keys are rejected by the API and CLI.
+Question cases have one turn. Conversation cases have 2–20 turns. Task cases have 1–20 turns and up to 30 checkpoints. Each case needs at least one graded turn or checkpoint unless pairwise grading is enabled. Identifiers for cases, models, and score formulas use up to 80 ASCII letters, digits, dots, underscores, or hyphens and begin with a letter or digit. Category labels can contain spaces and punctuation and preserve case. Unknown fields and duplicate JSON keys are rejected by the API and CLI.
 
 Legacy version 1 definitions with `questions`, `categorized`, `conversation`, `task`, and `mixed` types still use their original validation rules. The browser converts them to a suite on import and preserves the category requirement of legacy categorized definitions.
 
@@ -181,6 +186,25 @@ Find each manual grade's `review_key` in the JSON report. API requests wrap an a
   ]
 }
 ```
+
+## Pairwise A/B comparisons
+
+Add the following object at `benchmark.pairwise` and configure exactly two targets in `models`.
+
+```json
+{
+  "method": "manual",
+  "rubric": "Prefer the clearer, more accurate explanation. Choose a tie when the replies are equally useful."
+}
+```
+
+With `method: "judge"`, also provide a `judge` model. The judge receives the rubric and the ordered transcripts under keys `A` and `B`. It must return `{"winner":"A","reason":"Short explanation"}`, where `winner` is `A`, `B`, or `tie`. If its first reply is malformed, BenchBuilder attempts one more judge call. Human grading requires transcripts in the report. Model grading supports `include_transcripts: false`; the runner still sends transcript text to the judge during evaluation. Judge reasons can themselves reference that text.
+
+Each match aligns the same case and repetition across the two targets. The A/B assignment is randomized once per match and stored in the report for auditing. Target failures produce unavailable matches. Automated judgment failures and cancellations are tracked separately. If there are no independent grades on a case, its target trials have status `ungraded` and no scalar score.
+
+For live human decisions, send `{"ratings":[{"match_id":"match-1","winner":"A","note":"Clearer explanation."}]}` to the run's `/pairwise-reviews` endpoint. For saved reports, include `report` in the body sent to `POST /v1/reports/pairwise-reviews`. The CLI accepts the ratings array directly with `python -m benchbuilder review-pairs input.report.json decisions.json -o reviewed.report.json`. Existing automated judge decisions are kept as generated.
+
+The report's `pairwise` section includes match status, side assignments, decisions, and summary counts. Win rate divides wins by all decided matches, including ties. Elo starts at 1500 per model, uses K=32 and half credit for ties, and replays decided matches in report order. It summarizes that run and is order-dependent. Pairwise results appear in three additional per-trial CSV columns. Ordinary score formulas and report diffs continue to use independently graded trials.
 
 ## Bulk question import from CSV
 

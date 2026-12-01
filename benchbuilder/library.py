@@ -13,13 +13,19 @@ def template(kind):
     return strict_json(files("benchbuilder").joinpath("examples", kind + ".json").read_bytes())
 
 
-def demo():
-    return strict_json(files("benchbuilder").joinpath("examples", "demo.json").read_bytes())
+def demo(pairwise=False):
+    asset = "pairwise-demo.json" if pairwise else "demo.json"
+    return strict_json(files("benchbuilder").joinpath("examples", asset).read_bytes())
 
 
 def csv_report(report):
     columns = ["model", "case_id", "category", "repetition", "status", "score", "weight", "error",
                "latency_ms", "input_tokens", "output_tokens"]
+    pairwise = report.get("pairwise")
+    matches = {}
+    if pairwise:
+        columns.extend(("pairwise_opponent", "pairwise_status", "pairwise_result"))
+        matches = {(match["case_id"], match["repetition"]): match for match in pairwise["matches"]}
     output = io.StringIO(newline="")
     writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
     writer.writeheader()
@@ -27,6 +33,16 @@ def csv_report(report):
         for row in model["cases"]:
             record = {key: row.get(key) for key in columns}
             record["model"] = model["id"]
+            match = matches.get((row["case_id"], row["repetition"]))
+            if match:
+                record["pairwise_opponent"] = next((alias for alias in pairwise["models"] if alias != model["id"]), None)
+                record["pairwise_status"] = match["status"]
+                if match["status"] == "complete":
+                    winner = match["winner"]
+                    if winner == "tie":
+                        record["pairwise_result"] = "tie"
+                    else:
+                        record["pairwise_result"] = "win" if match["sides"][winner] == model["id"] else "loss"
             calls = [call for call in row.get("calls", []) if call["role"] == "target"]
             for key in ("latency_ms", "input_tokens", "output_tokens"):
                 values = [call[key] for call in calls if call.get(key) is not None]

@@ -12,6 +12,7 @@ from importlib.resources import files
 
 from .library import csv_report, demo, questions_from_csv, template
 from .providers import PROVIDERS, Model, ProviderError, validate_model
+from .pairwise import apply_pairwise_reviews
 from .report_diff import diff_reports
 from .runner import apply_reviews, prepare, run
 from .schema import KINDS, METHODS, ValidationError, compile_benchmark, obj, require, strict_json, summarize_requirements
@@ -19,8 +20,10 @@ from .scoring import METRICS
 
 MAX_BODY = 8 * 1024 * 1024
 MAX_REPORT_BODY = 65 * 1024 * 1024
-ROUTE = re.compile(r"/v1/runs/([a-f0-9]{24})(/report(?:\.csv)?|/reviews)?\Z")
-ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
+ROUTE = re.compile(r"/v1/runs/([a-f0-9]{24})(/report(?:\.csv)?|/reviews|/pairwise-reviews)?\Z")
+ASSETS = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css")}
+ASSETS.update({f"/{name}.js": (f"{name}.js", "text/javascript")
+               for name in ("app", "api", "ui", "builder", "results", "review")})
 
 
 class Job:
@@ -35,28 +38,38 @@ class Job:
         benchmark, _, targets, _, options = plan
         per_model = len(benchmark["cases"]) * options.get("repetitions", 1)
         models = {target.config["id"]: {"id": target.config["id"], "completed": 0, "total": per_model,
-                                       "passed": 0, "failed": 0, "errors": 0, "pending_review": 0, "cancelled": 0}
+                                       "passed": 0, "failed": 0, "errors": 0, "pending_review": 0, "cancelled": 0, "ungraded": 0}
                   for target in targets}
         self.state.update(total=per_model * len(models), models=list(models.values()))
+        if "pairwise" in benchmark:
+            self.state["total"] += per_model
+            self.state["pairwise"] = {"completed": 0, "total": per_model, "complete": 0,
+                                      "review": 0, "error": 0, "cancelled": 0, "unavailable": 0}
 
         def worker():
             def on_trial(alias, status):
                 counter = {"pass": "passed", "fail": "failed", "error": "errors",
-                           "review": "pending_review", "cancelled": "cancelled"}[status]
+                           "review": "pending_review", "cancelled": "cancelled", "ungraded": "ungraded"}[status]
                 with self.lock:
                     self.state["completed"] += 1
                     models[alias]["completed"] += 1
                     models[alias][counter] += 1
 
+            def on_match(status):
+                with self.lock:
+                    self.state["completed"] += 1
+                    self.state["pairwise"]["completed"] += 1
+                    self.state["pairwise"][status] += 1
+
             with self.lock:
                 self.state["status"] = "running"
             try:
-                report = run(plan, self.cancelled, on_trial=on_trial)
+                report = run(plan, self.cancelled, on_trial=on_trial, on_match=on_match)
                 with self.lock:
                     self.report = report
-                    self.state["status"] = "cancelled" if any(
-                        model["metrics"]["cancelled"] for model in report["models"]
-                    ) else "completed"
+                    cancelled_trials = any(model["metrics"]["cancelled"] for model in report["models"])
+                    cancelled_matches = self.state.get("pairwise", {}).get("cancelled", 0)
+                    self.state["status"] = "cancelled" if cancelled_trials or cancelled_matches else "completed"
             except Exception:
                 logging.error("Benchmark worker failed (%s)", self.id)
                 with self.lock:
@@ -160,9 +173,12 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/v1":
                 return self.respond(200, {"benchmark_types": ("suite",), "legacy_benchmark_types": KINDS,
                                           "templates": KINDS, "evaluation_methods": METHODS,
+                                          "pairwise_methods": ("manual", "judge"),
                                           "providers": PROVIDERS, "score_metrics": sorted(METRICS)})
             if path == "/v1/templates/demo":
                 return self.respond(200, demo())
+            if path == "/v1/templates/pairwise-demo":
+                return self.respond(200, demo(pairwise=True))
             if path.startswith("/v1/templates/"):
                 kind = path.rsplit("/", 1)[-1]
                 if kind in KINDS:
@@ -191,12 +207,13 @@ class Handler(BaseHTTPRequestHandler):
             except ProviderError as exc:
                 raise HttpError(502, str(exc)) from None
             return self.respond(200, {"ok": True, "latency_ms": reply.latency_ms})
-        if method == "POST" and path in ("/v1/reports/reviews", "/v1/reports/diff", "/v1/reports/export.csv"):
+        if method == "POST" and path in ("/v1/reports/reviews", "/v1/reports/pairwise-reviews", "/v1/reports/diff", "/v1/reports/export.csv"):
             payload = self.body(MAX_REPORT_BODY)
             try:
-                if path.endswith("/reviews"):
+                if path.endswith(("/reviews", "/pairwise-reviews")):
                     obj(payload, "reviews", "report ratings", ["report", "ratings"])
-                    result = apply_reviews(payload["report"], payload["ratings"])
+                    review = apply_pairwise_reviews if path.endswith("/pairwise-reviews") else apply_reviews
+                    result = review(payload["report"], payload["ratings"])
                 elif path.endswith("/diff"):
                     obj(payload, "diff", "baseline candidate", ["baseline", "candidate"])
                     result = diff_reports(payload["baseline"], payload["candidate"])
@@ -223,13 +240,14 @@ class Handler(BaseHTTPRequestHandler):
             if job is None:
                 raise HttpError(404, "Run ID not found")
             suffix = match[2]
-            if method == "POST" and suffix == "/reviews":
+            if method == "POST" and suffix in ("/reviews", "/pairwise-reviews"):
                 payload = self.body()
                 obj(payload, "reviews", "ratings", ["ratings"])
                 with job.lock:
                     if job.report is None:
                         raise HttpError(409, "Run report is still unavailable")
-                    job.report = apply_reviews(job.report, payload["ratings"])
+                    review = apply_pairwise_reviews if suffix == "/pairwise-reviews" else apply_reviews
+                    job.report = review(job.report, payload["ratings"])
                     report = job.report
                 return self.respond(200, report)
             with job.lock:
