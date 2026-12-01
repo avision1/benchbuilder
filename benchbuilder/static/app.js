@@ -20,12 +20,21 @@ let models = [];
 let auxiliary = {};
 let formulas = [];
 let jobId;
+let displayedReport;
+let savingReview = false;
 let active = false;
 let noticeTimer;
 let fieldCount = 0;
 let draftTimer;
 const draftKey = "benchbuilder.draft.v1";
+const profilesKey = "benchbuilder.profiles.v1";
 const emptySuite = { version: 1, type: "suite", name: "Untitled benchmark", cases: [] };
+const providerPresets = [
+  ["http://localhost:11434/v1", "Ollama"],
+  ["http://localhost:1234/v1", "LM Studio"],
+  ["https://openrouter.ai/api/v1", "OpenRouter"],
+  ["https://generativelanguage.googleapis.com/v1beta/openai", "Gemini"],
+];
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -159,6 +168,50 @@ function scheduleDraft() {
   draftTimer = setTimeout(saveDraft, 250);
 }
 
+function safeProfile(model) {
+  if (!model || !["openai", "anthropic", "openai-compatible"].includes(model.provider)) return null;
+  const keys = ["id", "provider", "model", "api_key_env", "temperature", "max_tokens", "timeout_seconds", "retries"];
+  const profile = Object.fromEntries(keys.filter((key) => Object.hasOwn(model, key)).map((key) => [key, model[key]]));
+  if (model.provider === "openai-compatible") {
+    try {
+      const url = new URL(model.base_url);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) return null;
+      profile.base_url = model.base_url;
+    } catch {
+      return null;
+    }
+  }
+  return profile;
+}
+
+function saveProfiles() {
+  try {
+    localStorage.setItem(profilesKey, JSON.stringify({
+      models: models.map(safeProfile).filter(Boolean),
+      auxiliary: Object.fromEntries(Object.entries(auxiliary).flatMap(([role, model]) => {
+        const profile = safeProfile(model);
+        return profile ? [[role, profile]] : [];
+      })),
+    }));
+  } catch {
+    // Keep model controls usable if browser storage is unavailable.
+  }
+}
+
+function restoreProfiles() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(profilesKey));
+    if (!Array.isArray(saved?.models)) return;
+    models = saved.models.map(safeProfile).filter(Boolean);
+    for (const role of ["judge", "follow_up_model"]) {
+      const profile = safeProfile(saved.auxiliary?.[role]);
+      if (profile) auxiliary[role] = profile;
+    }
+  } catch {
+    // Recover with the default empty profile list.
+  }
+}
+
 function definition() {
   const data = draftDefinition();
   data.name = data.name.trim();
@@ -169,10 +222,11 @@ function definition() {
   return data;
 }
 
-function modal(title, help, renderFields, save) {
+function modal(title, help, renderFields, save, submitLabel = "Save changes") {
   $("editor-title").textContent = title;
   $("editor-help").textContent = help;
   $("editor-error").hidden = true;
+  $("editor-save").textContent = submitLabel;
   $("editor-fields").replaceChildren();
   renderFields($("editor-fields"));
   $("editor-form").onsubmit = async (event) => {
@@ -483,6 +537,8 @@ function renderCases() {
   for (const name of names) categories.append(new Option(name, name));
   categories.value = names.includes(selected) ? selected : "";
   const query = $("case-search").value.trim().toLowerCase();
+  const isFiltered = Boolean(query || categories.value);
+  $("reorder-hint").hidden = !isFiltered;
   benchmark.cases.forEach((item, index) => {
     const category = item.category || "uncategorized";
     if (categories.value && category !== categories.value) return;
@@ -511,7 +567,7 @@ function renderCases() {
         [benchmark.cases[index], benchmark.cases[target]] = [benchmark.cases[target], benchmark.cases[index]];
         refreshCases();
       }, "icon-btn", `Move ${item.id} ${direction}`);
-      move.disabled = index + step < 0 || index + step >= benchmark.cases.length;
+      move.disabled = isFiltered || index + step < 0 || index + step >= benchmark.cases.length;
       controls.append(move);
     }
     controls.append(
@@ -548,6 +604,16 @@ function modelEditor(existing, commit, title = "Configure model") {
     readResponses = undefined;
     container.append(
       field("Model alias", input(draft.id, (value) => { draft.id = value; })),
+      field("Provider preset", select([["", "Choose a preset"], ...providerPresets],
+        draft.provider === "openai-compatible" && providerPresets.some(([url]) => url === draft.base_url) ? draft.base_url : "",
+        (url) => {
+          if (!url || (draft.provider === "openai-compatible" && draft.base_url === url)) return;
+          draft.provider = "openai-compatible";
+          draft.base_url = url;
+          delete draft.api_key;
+          delete draft.api_key_env;
+          draw();
+        })),
       field("Provider", select(
         [["openai", "OpenAI"], ["openai-compatible", "OpenAI-compatible"], ["anthropic", "Anthropic"], ["replay", "Replay fixture"]],
         draft.provider, (value) => {
@@ -622,6 +688,7 @@ function modelEditor(existing, commit, title = "Configure model") {
   }
   modal(title, "Use the model ID and credentials from your provider.", draw, () => {
     commit(readModel());
+    saveProfiles();
     renderModels();
   });
 }
@@ -638,7 +705,7 @@ function renderModels() {
         if (models.some((entry, i) => i !== index && entry.id === value.id)) throw new Error("Model alias already exists");
         models[index] = value;
       }), "btn btn-small", `Edit model ${model.id}`),
-      button("×", () => { models.splice(index, 1); renderModels(); }, "icon-btn", `Remove model ${model.id}`),
+      button("×", () => { models.splice(index, 1); saveProfiles(); renderModels(); }, "icon-btn", `Remove model ${model.id}`),
     );
     row.append(element("strong", model.id), actions);
     card.append(row, element("small", model.model ? `${model.provider} · ${model.model}` : "Replay fixture"));
@@ -654,7 +721,7 @@ function renderModels() {
     const row = element("div", undefined, "model-card");
     row.append(element("strong", label), element("small", auxiliary[key]?.id || "Required by this benchmark"),
       button(auxiliary[key] ? "Edit model" : "Configure model", () => modelEditor(auxiliary[key], (model) => { auxiliary[key] = model; }, label)));
-    if (!required) row.append(button("Remove model", () => { delete auxiliary[key]; renderModels(); }, "text-button"));
+    if (!required) row.append(button("Remove model", () => { delete auxiliary[key]; saveProfiles(); renderModels(); }, "text-button"));
     $("auxiliary").append(row);
   }
 }
@@ -666,12 +733,23 @@ function render() {
     const tile = button("", handle(async () => {
       const starter = asSuite(await api(`/v1/templates/${key}`));
       if (benchmark.cases.length + starter.cases.length > 500) throw new Error("A suite supports up to 500 cases.");
+      const start = !benchmark.cases.length;
       for (const item of starter.cases) {
         item.id = uniqueCaseId(item.id);
         if ($("require-categories").checked && !item.category) item.category = "uncategorized";
         benchmark.cases.push(item);
       }
-      refreshCases();
+      if (start) {
+        const draft = draftDefinition();
+        if (!draft.name.trim() || draft.name === emptySuite.name) draft.name = starter.name;
+        for (const key of ["description", "system_prompt"]) {
+          if (!draft[key] && starter[key]) draft[key] = starter[key];
+        }
+        load(draft, formulas.length ? formulas : Object.entries(starter.scores || {}));
+        scheduleDraft();
+      } else {
+        refreshCases();
+      }
       show(`Added ${starter.cases.length} starter cases.`);
     }), "type-tile");
     const glyph = element("span", icon, "type-icon");
@@ -766,6 +844,87 @@ function trialContents(row, container) {
   for (const grade of row.grades) container.append(gradeResult(grade));
 }
 
+async function saveRating(model, row, grade, score, note) {
+  if (savingReview) return false;
+  const original = displayedReport;
+  const runId = jobId;
+  const ratings = [{ model: model.id, case_id: row.case_id, repetition: row.repetition,
+    review_key: grade.review_key, score, ...(note.trim() ? { note } : {}) }];
+  savingReview = true;
+  try {
+    const report = runId
+      ? await api(`/v1/runs/${runId}/reviews`, "POST", { ratings })
+      : await api("/v1/reports/reviews", "POST", { report: original, ratings });
+    if (displayedReport !== original || jobId !== runId) return false;
+    renderReport(report, true);
+    show("Rating saved and scores recalculated.");
+    return true;
+  } finally {
+    savingReview = false;
+  }
+}
+
+function pendingReviews(report) {
+  return report.models.flatMap((model) => model.cases.flatMap((row) =>
+    row.status === "review" ? manualGrades(row.grades).filter((grade) => grade.score == null)
+      .map((grade) => ({ model, row, grade })) : []));
+}
+
+function openReviewQueue() {
+  const dialog = $("review-queue");
+  const content = $("review-item");
+  const blind = $("review-blind");
+  function display(noteText = "") {
+    dialog.classList.toggle("blind-review", blind.checked);
+    const pending = displayedReport ? pendingReviews(displayedReport) : [];
+    const entry = pending[0];
+    content.replaceChildren(element("p", `${pending.length} pending rating${pending.length === 1 ? "" : "s"}`));
+    dialog.onkeydown = null;
+    blind.onchange = () => display();
+    if (!entry) return;
+    const { model, row, grade } = entry;
+    const heading = `${row.case_id} · Trial ${row.repetition}${blind.checked ? "" : ` · ${model.id}`}`;
+    const responses = element("div", undefined, "report-case");
+    trialContents({ ...row, grades: [] }, responses);
+    const note = input(noteText, () => {}, { rows: 2 });
+    note.maxLength = 2000;
+    const actions = element("div", undefined, "actions review-quick");
+    const errorMessage = element("p", undefined, "review-error");
+    errorMessage.setAttribute("role", "alert");
+    errorMessage.hidden = true;
+    const ratings = [["1", "Pass", 1], ["p", "Partial", 0.5], ["0", "Fail", 0]];
+    async function gradeTrial(score) {
+      if (savingReview) return;
+      actions.inert = true;
+      errorMessage.hidden = true;
+      try {
+        if (await saveRating(model, row, grade, score, note.value)) {
+          display();
+          content.querySelector(".review-quick button")?.focus();
+        }
+      } catch (error) {
+        errorMessage.textContent = error.message;
+        errorMessage.hidden = false;
+      } finally {
+        actions.inert = false;
+      }
+    }
+    for (const [key, text, value] of ratings) actions.append(button(`${text} (${key})`, () => gradeTrial(value)));
+    content.append(element("h3", heading), element("p", grade.rubric), responses, field("Queue review note", note), actions, errorMessage);
+    dialog.onkeydown = (event) => {
+      if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.target.matches("input, textarea, select")) return;
+      const rating = ratings.find(([key]) => key === event.key.toLowerCase());
+      if (rating) {
+        event.preventDefault();
+        gradeTrial(rating[2]);
+      }
+    };
+    blind.onchange = () => display(note.value);
+  }
+  display();
+  dialog.showModal();
+}
+
 function caseResult(model, row) {
   const details = element("details", undefined, "report-case");
   details.dataset.trial = JSON.stringify([model.id, rowKey(row)]);
@@ -774,7 +933,7 @@ function caseResult(model, row) {
     element("span", row.status, row.status === "error" ? "error-status" : row.status));
   details.append(summary);
   trialContents(row, details);
-  if (!jobId || ["error", "cancelled"].includes(row.status)) return details;
+  if (["error", "cancelled"].includes(row.status)) return details;
   for (const grade of manualGrades(row.grades)) {
     const line = element("div", undefined, "review-line");
     line.append(element("p", grade.rubric));
@@ -787,24 +946,22 @@ function caseResult(model, row) {
     note.maxLength = 2000;
     line.append(field("Review note", note), field("Manual score", score), button("Save rating", handle(async () => {
       if (!score.reportValidity()) return;
-      const runId = jobId;
-      const report = await api(`/v1/runs/${runId}/reviews`, "POST", {
-        ratings: [{ model: model.id, case_id: row.case_id, repetition: row.repetition,
-          review_key: grade.review_key, score: Number(score.value),
-          ...(note.value.trim() ? { note: note.value } : {}) }],
-      });
-      if (jobId !== runId) return;
-      renderReport(report, true);
-      show("Rating saved and scores recalculated.");
+      await saveRating(model, row, grade, Number(score.value), note.value);
     })));
     details.append(line);
   }
   return details;
 }
 
-function caseMatrix(report) {
+function caseMatrix(report, openTrial, differencesOnly) {
   const box = panel("Case × model", "Select a trial to compare replies and grades side by side.");
   const inspection = element("div", undefined, "matrix-inspection");
+  const filter = element("input");
+  filter.type = "checkbox";
+  filter.checked = differencesOnly;
+  filter.dataset.matrixFilter = "";
+  box.firstChild.append(field("Disagreements only", filter, "checkbox"));
+  const tableArea = element("div");
   const trials = new Map();
   report.models.forEach((model, index) => {
     for (const row of model.cases) {
@@ -813,29 +970,46 @@ function caseMatrix(report) {
       trials.get(key)[index] = row;
     }
   });
-  const entries = [...trials.values()].map((rows) => {
-    const { case_id, repetition } = rows.find(Boolean);
-    const label = `${case_id} · Trial ${repetition}`;
-    const open = button(label, () => {
-      inspection.replaceChildren(element("h3", label));
-      const grid = element("div", undefined, "matrix-columns");
-      rows.forEach((row, index) => {
-        const column = element("section", undefined, "matrix-column");
-        column.append(element("h3", report.models[index].id));
-        if (row) trialContents(row, column);
-        else column.append(element("p", "Trial unavailable."));
-        grid.append(column);
-      });
-      inspection.append(grid);
-      inspection.hidden = false;
+  function inspect(key, focus) {
+    const rows = trials.get(key);
+    const first = rows.find(Boolean);
+    inspection.dataset.openTrial = key;
+    inspection.replaceChildren(element("h3", `${first.case_id} · Trial ${first.repetition}`));
+    const grid = element("div", undefined, "matrix-columns");
+    rows.forEach((row, index) => {
+      const column = element("section", undefined, "matrix-column");
+      column.append(element("h3", report.models[index].id));
+      if (row) trialContents(row, column);
+      else column.append(element("p", "Trial unavailable."));
+      grid.append(column);
+    });
+    inspection.append(grid);
+    inspection.hidden = false;
+    if (focus) {
       inspection.focus();
       inspection.scrollIntoView({ block: "nearest" });
-    }, "text-button");
-    return [open, ...rows.map((row) => row ? `${row.status} · ${percent(row.score)}` : "—")];
-  });
+    }
+  }
+  function renderTable() {
+    const entries = [];
+    for (const [key, rows] of trials) {
+      const results = new Set(rows.map((row) => row && JSON.stringify([row.status, row.score])));
+      if (filter.checked && results.size < 2) continue;
+      const { case_id, repetition } = rows.find(Boolean);
+      entries.push([button(`${case_id} · Trial ${repetition}`, () => inspect(key, true), "text-button"),
+        ...rows.map((row) => row
+          ? element("span", `${row.status} · ${percent(row.score)}`, `badge matrix-status ${row.status}`)
+          : "—")]);
+    }
+    tableArea.replaceChildren(entries.length ? table(["Trial", ...report.models.map(({ id }) => id)], entries)
+      : element("p", "No trials match the filter.", "report-case"));
+  }
   inspection.hidden = true;
   inspection.tabIndex = -1;
-  box.append(table(["Trial", ...report.models.map(({ id }) => id)], entries), inspection);
+  filter.onchange = renderTable;
+  renderTable();
+  if (trials.has(openTrial)) inspect(openTrial, false);
+  box.append(tableArea, inspection);
   return box;
 }
 
@@ -845,6 +1019,8 @@ function renderReport(report, preserve = false) {
   const position = window.scrollY;
   const expanded = new Set(preserve ? [...output.querySelectorAll("details[open][data-trial]")].map((node) => node.dataset.trial) : []);
   const filters = new Map(preserve ? [...output.querySelectorAll("select[data-model]")].map((node) => [node.dataset.model, node.value]) : []);
+  const openTrial = preserve ? output.querySelector("[data-open-trial]")?.dataset.openTrial : undefined;
+  const differencesOnly = preserve && Boolean(output.querySelector("[data-matrix-filter]")?.checked);
   if (jobId) {
     for (const [suffix, label] of [["", "Download JSON"], [".csv", "Download CSV"]]) {
       const link = element("a", label, "btn btn-small");
@@ -855,6 +1031,8 @@ function renderReport(report, preserve = false) {
   } else {
     actions.append(button("Download JSON", () => download("benchmark.report.json", report)));
   }
+  const pending = pendingReviews(report).length;
+  if (pending) actions.append(button(`Review pending (${pending})`, openReviewQueue));
   output.replaceChildren(panel(report.benchmark.name, `${report.models.length} model(s) · ${decimal(report.wall_seconds)} seconds`, actions));
   const summary = element("div", undefined, "report-grid");
   for (const model of report.models) {
@@ -889,7 +1067,7 @@ function renderReport(report, preserve = false) {
     Object.entries(model.metrics.usage).filter(([, values]) => values.calls).map(([role, values]) =>
       [model.id, role, values.calls, values.retries, values.input_tokens ?? "—", values.output_tokens ?? "—"]))));
   output.append(usage);
-  if (report.models.length > 1) output.append(caseMatrix(report));
+  if (report.models.length > 1) output.append(caseMatrix(report, openTrial, differencesOnly));
   for (const model of report.models) {
     const cases = panel(`${model.id} case results`, `${model.metrics.review_pending} pending manual review · ${model.metrics.cancelled} cancelled`);
     const filter = select([["all", "All statuses"], ...["pass", "fail", "error", "review", "cancelled"].map((name) => [name, name])],
@@ -911,6 +1089,7 @@ function renderReport(report, preserve = false) {
     display(filter.value);
     output.append(cases);
   }
+  displayedReport = report;
   if (preserve) window.scrollTo(0, position);
 }
 
@@ -920,6 +1099,61 @@ function download(name, data) {
   link.download = name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+}
+
+async function readReport(file, limit = 64 * 1024 * 1024) {
+  if (!file) throw new Error("Select a saved BenchBuilder report.");
+  if (file.size > limit) throw new Error(`Each report must be at most ${limit / (1024 * 1024)} MiB.`);
+  const report = JSON.parse(await file.text());
+  if (report?.report_version !== 1 || typeof report.benchmark?.name !== "string" ||
+    !Array.isArray(report.comparisons) || !Array.isArray(report.models) || !report.models.length ||
+    report.models.some((model) => !model || typeof model.id !== "string" || !model.metrics?.usage ||
+      !model.categories || !model.scores || !Array.isArray(model.cases) ||
+      model.cases.some((row) => !row || !Array.isArray(row.grades)))) {
+    throw new Error("Select a version 1 BenchBuilder report.");
+  }
+  return report;
+}
+
+function compareReports() {
+  const baselineFile = element("input");
+  const candidateFile = element("input");
+  for (const input of [baselineFile, candidateFile]) {
+    input.type = "file";
+    input.accept = ".json,application/json";
+    input.required = true;
+  }
+  modal("Compare two reports", "Match trials by model alias, case ID, and repetition.", (container) => {
+    container.append(field("Baseline report", baselineFile), field("Candidate report", candidateFile));
+  }, async () => {
+    const [baseline, candidate] = await Promise.all([baselineFile, candidateFile]
+      .map((input) => readReport(input.files[0], 32 * 1024 * 1024)));
+    const diff = await api("/v1/reports/diff", "POST", { baseline, candidate });
+    const target = $("report-diff");
+    const title = `${diff.regressions} regression${diff.regressions === 1 ? "" : "s"}`;
+    const box = panel("Report comparison", title, button("Close comparison", () => { target.hidden = true; }));
+    const metadata = [`${baseline.benchmark.name} → ${candidate.benchmark.name}`];
+    if (!diff.same_benchmark) metadata.push("Benchmark fingerprints differ.");
+    if (diff.added_models.length) metadata.push(`Added models: ${diff.added_models.join(", ")}`);
+    if (diff.removed_models.length) metadata.push(`Removed models: ${diff.removed_models.join(", ")}`);
+    box.append(element("p", metadata.join(" · "), "report-case"));
+    for (const model of diff.models) {
+      const group = element("section");
+      group.append(element("h3", model.model, "report-case"));
+      group.append(table(["Metric", "Baseline", "Candidate", "Delta"], Object.entries(model.metrics)
+        .map(([metric, values]) => [metric, decimal(values.before, 3), decimal(values.after, 3), decimal(values.delta, 3)])));
+      if (model.trials.length) {
+        const trialLabel = (trial) => trial ? `${trial.status} · ${percent(trial.score)}` : "—";
+        group.append(table(["Case", "Trial", "Baseline", "Candidate", "Change"], model.trials.map((row) =>
+          [row.case_id, row.repetition, trialLabel(row.before), trialLabel(row.after),
+            row.regression ? element("span", "Regression", "badge fail") : "Changed"])));
+      }
+      box.append(group);
+    }
+    target.replaceChildren(box);
+    target.hidden = false;
+    target.scrollIntoView({ block: "nearest" });
+  }, "Compare reports");
 }
 
 async function importDefinition(data) {
@@ -942,6 +1176,7 @@ async function runBenchmark() {
     };
     let status = await api("/v1/runs", "POST", body);
     jobId = status.id;
+    displayedReport = undefined;
     $("report").replaceChildren();
     $("progress-panel").hidden = false;
     $("cancel").disabled = false;
@@ -951,6 +1186,12 @@ async function runBenchmark() {
       $("progress").max = status.total || 1;
       $("progress").value = status.completed;
       $("progress-label").textContent = `${status.completed} of ${status.total || "…"} trials processed`;
+      const perModel = status.models || [];
+      $("model-progress").replaceChildren(...(perModel.length ? [table(
+        ["Model", "Trials", "Passed", "Failed", "Errors", "Review"],
+        perModel.map((model) => [model.id, `${model.completed} / ${model.total}`, model.passed,
+          model.failed, model.errors, model.pending_review]),
+      )] : []));
       if (status.status === "failed") throw new Error(status.error);
       if (["completed", "cancelled"].includes(status.status)) break;
       await new Promise((resolve) => setTimeout(resolve, 350));
@@ -974,6 +1215,7 @@ function initialize() {
   });
   $("builder-tab").onclick = () => tab("builder");
   $("results-tab").onclick = () => tab("results");
+  $("compare-reports").onclick = compareReports;
   $("new-suite").onclick = () => {
     if (!confirm("Replace the current benchmark draft with an empty suite?")) return;
     load(emptySuite);
@@ -986,16 +1228,8 @@ function initialize() {
     $("report-file").value = "";
     if (!file) return;
     if (active) throw new Error("Wait for the current run to finish before loading a report.");
-    if (file.size > 64 * 1024 * 1024) throw new Error("Saved reports must be at most 64 MiB.");
-    const report = JSON.parse(await file.text());
+    const report = await readReport(file);
     if (active) throw new Error("Wait for the current run to finish before loading a report.");
-    if (report?.report_version !== 1 || typeof report.benchmark?.name !== "string" ||
-      !Array.isArray(report.comparisons) || !Array.isArray(report.models) || !report.models.length ||
-      report.models.some((model) => !model || typeof model.id !== "string" || !model.metrics?.usage ||
-        !model.categories || !model.scores || !Array.isArray(model.cases) ||
-        model.cases.some((row) => !row || !Array.isArray(row.grades)))) {
-      throw new Error("Select a version 1 BenchBuilder report.");
-    }
     const previousId = jobId;
     jobId = null;
     try {
@@ -1075,6 +1309,7 @@ handle(async () => {
   const schema = await api("/v1");
   $("metric-list").textContent = schema.score_metrics.join(" · ");
   let saved;
+  restoreProfiles();
   try {
     saved = JSON.parse(localStorage.getItem(draftKey));
   } catch {

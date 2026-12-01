@@ -197,7 +197,7 @@ def comparisons(models):
     return output
 
 
-def run(prepared, cancelled=None, progress=None):
+def run(prepared, cancelled=None, progress=None, on_trial=None):
     benchmark, formulas, targets, auxiliary, options = prepared
     cancelled = cancelled if cancelled is not None else threading.Event()
     repeats = options.get("repetitions", 1)
@@ -224,10 +224,13 @@ def run(prepared, cancelled=None, progress=None):
         nonlocal completed
         case, repeat = trial
         row = run_case(benchmark, case, target, auxiliary, repeat, cancelled, include)
-        if progress:
+        if progress or on_trial:
             with lock:
                 completed += 1
-                progress(completed, total)
+                if on_trial:
+                    on_trial(target.config["id"], row["status"])
+                if progress:
+                    progress(completed, total)
         return row
 
     with ThreadPoolExecutor(max_workers=concurrency) as pool:

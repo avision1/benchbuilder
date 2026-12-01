@@ -15,13 +15,15 @@ JSON requests need `Content-Type: application/json` and may be up to 8 MiB. Erro
 | `POST /v1/benchmarks/import-csv` | CSV text and name in, validated question benchmark out |
 | `POST /v1/models/test` | One HTTP model configuration in, `ok` and round-trip `latency_ms` out. Sends a short test prompt with up to 16 output tokens and no retries. Provider failures return 502. |
 | `POST /v1/runs` | Run request in, HTTP 202 and run status out |
-| `GET /v1/runs/{id}` | `id`, `status`, `completed`, `total`, and an error if the run itself failed |
+| `GET /v1/runs/{id}` | `id`, `status`, `completed`, `total`, per-model trial counts in `models`, and an error if the run itself failed |
 | `DELETE /v1/runs/{id}` | Request cancellation. Active HTTP calls may finish first. Cancelled cases and completed work remain in the report. |
 | `GET /v1/runs/{id}/report` | Full JSON report after completion or cancellation |
 | `GET /v1/runs/{id}/report.csv` | Per-trial CSV |
 | `POST /v1/runs/{id}/reviews` | Apply manual ratings and return a revised report |
+| `POST /v1/reports/reviews` | Accepts `{ "report": {...}, "ratings": [...] }` and returns a revised report without creating a run |
+| `POST /v1/reports/diff` | Accepts `{ "baseline": {...}, "candidate": {...} }` and returns the same diff as the CLI |
 
-Run statuses are `queued`, `running`, `completed`, `cancelled`, and `failed`. A completed run can contain individual trial errors. A newly queued run can have `total: 0` until execution starts.
+Run statuses are `queued`, `running`, `completed`, `cancelled`, and `failed`. A completed run can contain individual trial errors. Each entry in `models` includes an `id` and the counters `completed`, `total`, `passed`, `failed`, `errors`, `pending_review`, and `cancelled`. The two stateless report endpoints accept up to 65 MiB of JSON.
 
 ```bash
 base=http://127.0.0.1:3000
@@ -89,10 +91,10 @@ Legacy version 1 definitions with `questions`, `categorized`, `conversation`, `t
 | `method` | Fields and behavior |
 | --- | --- |
 | `exact` | `expected` string or list of acceptable strings. Comparison normalizes Unicode, case, and whitespace. |
-| `choice` | `expected` choice label. Accepts a bare letter, `(A)`, `A.`, or `A)`, with optional surrounding whitespace. Set `extract: "prefix"` to also accept a leading answer label such as `Answer: B. 23`. |
+| `choice` | `expected` choice label. Accepts a bare letter, `(A)`, `A.`, or `A)`, with optional surrounding whitespace. Set `extract: "prefix"` to accept an explicit `Answer:` or `Choice:` label, a leading punctuated label, or a letter on its own first line. |
 | `contains` | `expected` string or list of required substrings. Every normalized substring must occur. |
 | `excludes` | `expected` string or list of prohibited substrings. Every normalized substring must be absent. |
-| `numeric` | Numeric `expected` and optional absolute `tolerance`, default 0. The reply must parse as a finite number. Set `extract: "last_number"` to use the last decimal or scientific-notation number in the reply. Extraction treats currency and percent symbols as surrounding text. |
+| `numeric` | Numeric `expected` and optional absolute `tolerance`, default 0. The reply must parse as a finite number. Set `extract: "last_number"` to use the last decimal or scientific-notation number in the reply. Extracted numbers support comma thousands separators. Currency and percent symbols are treated as surrounding text. |
 | `json` | Any JSON `expected` value. Compares the complete parsed response, also accepting a fenced JSON block. Array order matters. Object key order does not. |
 | `json_subset` | `expected` object whose keys and values must recursively match. Replies may include additional object keys. Arrays retain their exact length and order. |
 | `judge` | `rubric`, optional reference answer in `expected`, and optional `threshold` from 0 to 1, default 0.5. The judge returns a JSON number `score` from 0 to 1 and a string `reason`. One malformed reply triggers one extra judge call. |
@@ -165,7 +167,7 @@ Overall variables include `total`, `evaluated`, `passed`, `failed`, `errors`, `r
 
 Reports contain a version, timestamp, benchmark metadata and SHA-256 of the canonical benchmark JSON, model configuration summaries, auxiliary model roles, per-case grades, and paired comparisons. Token counts cover successful calls that returned usage fields. The report records how many calls reported each token count. Latency percentiles use nearest rank on successful target calls and include retry time on those calls. Paired mean deltas subtract the baseline score from the candidate score for each valid pair.
 
-Per-trial CSV exports include total target-call latency and the available input and output token totals. The browser can inspect downloaded JSON reports through **Load saved report**. Reviews can be applied to reopened reports with the CLI, and to active server reports through the browser or API.
+Per-trial CSV exports include total target-call latency and the available input and output token totals. Use **Load saved report** to inspect and rate an exported JSON report, then download the revised file. Use **Compare two reports** to inspect metric deltas and regressions. The browser accepts reports up to 64 MiB for review and up to 32 MiB per file for comparison.
 
 Find each manual grade's `review_key` in the JSON report. API requests wrap an array in `ratings`. The CLI takes the array file directly with `python -m benchbuilder review results.report.json ratings.json -o reviewed.report.json`.
 
@@ -185,4 +187,4 @@ The web interface imports `.csv` files through `POST /v1/benchmarks/import-csv`.
 python -m benchbuilder import-csv questions.csv --name "Geography" -o benchmark.json
 ```
 
-The first row needs `prompt` and `expected`. Optional columns are `id`, `category`, `method`, `choices`, `tolerance`, and `weight`. The default method is `exact`. A `judge` or `manual` row reads its rubric from `expected`. Use JSON values for numeric or JSON expectations, choices objects, weights, and tolerances. Use `--require-categories` to require each row to have a category.
+The first row needs `prompt` and `expected`. Optional columns are `id`, `category`, `method`, `choices`, `tolerance`, `weight`, `extract`, and `threshold`. The default method is `exact`. A `judge` or `manual` row reads its rubric from `expected`. Use JSON values for `numeric`, `json`, and `json_subset` expectations, choices objects, weights, tolerances, and thresholds. Use the evaluator's extraction mode name in `extract`. Use `--require-categories` to require each row to have a category.

@@ -38,6 +38,7 @@
             </div>
             <div class="cases-head"><div><h3>Test cases <span id="case-count" class="count"></span></h3></div><button class="btn btn-small" id="add-case" type="button">+ Add case</button></div>
             <div class="case-filters"><label>Search cases<input id="case-search" type="search" placeholder="Prompt or case ID"></label><label>Category<select id="case-category"></select></label></div>
+            <p id="reorder-hint" class="case-hint" hidden>Clear the filters to reorder cases.</p>
             <div id="cases"></div>
           </section>
           <section class="panel">
@@ -64,10 +65,12 @@
       </div>
     </section>
     <section id="results" hidden>
-      <div class="report-tools"><button class="btn" id="load-report" type="button">Load saved report</button><input type="file" id="report-file" accept="application/json,.json" hidden></div>
+      <div class="report-tools"><button class="btn" id="compare-reports" type="button">Compare two reports</button><button class="btn" id="load-report" type="button">Load saved report</button><input type="file" id="report-file" accept="application/json,.json" hidden></div>
+      <div id="report-diff" hidden></div>
       <div class="panel progress-panel" id="progress-panel" hidden>
         <div class="panel-head"><div><h2 id="run-status">Running benchmark</h2><p id="progress-label"></p></div><button class="btn" id="cancel" type="button">Cancel run</button></div>
         <progress id="progress" value="0" max="1"></progress>
+        <div id="model-progress"></div>
       </div>
       <div id="report"><div class="panel empty"><h2>No results yet</h2><p>Run a benchmark to see model scores, case results, and transcripts.</p></div></div>
     </section>
@@ -81,6 +84,14 @@
       <p id="editor-error" role="alert" hidden></p>
       <div class="dialog-actions"><button class="btn" type="button" data-close-editor>Cancel</button><button type="submit" id="editor-save" class="btn btn-primary">Save changes</button></div>
     </form>
+  </dialog>
+  <dialog id="review-queue" aria-labelledby="review-queue-title">
+    <form method="dialog" class="dialog-head">
+      <h2 id="review-queue-title">Human review queue</h2>
+      <button class="btn">Close queue</button>
+    </form>
+    <label class="checkbox"><input id="review-blind" type="checkbox"> Hide model aliases</label>
+    <div id="review-item"></div>
   </dialog>
 </body>
 </html>

@@ -98,7 +98,12 @@ class BrowserSmoke(unittest.TestCase):
             browser = p.chromium.launch(executable_path=os.environ.get("CHROME_BIN"))
             page = browser.new_page(viewport={"width": 390, "height": 844})
             page.set_default_timeout(8000)
+            page.on("dialog", lambda dialog: dialog.accept())
             page.goto(base)
+            button(page, "Mixed suite Combine case types").click()
+            expect(page.get_by_label("Benchmark name")).to_have_value("Model readiness")
+            expect(page.locator(".formula")).to_have_count(1)
+            button(page, "New suite").click()
             button(page, "+ Add case").click()
             editor = page.locator("#editor")
             editor.get_by_label("Prompt", exact=True).fill("Which option is even?")
@@ -160,6 +165,9 @@ class BrowserSmoke(unittest.TestCase):
             button(page, f"Duplicate {choice_case['id']}").click()
             expect(page.locator(".case-row")).to_have_count(2)
             duplicate = f"{choice_case['id']}-2"
+            expect(button(page, f"Move {duplicate} up")).to_be_disabled()
+            expect(page.get_by_text("Clear the filters to reorder cases.")).to_be_visible()
+            page.get_by_label("Search cases").clear()
             button(page, f"Move {duplicate} up").click()
             expect(page.locator(".case-row").first.get_by_role("button", name=f"Edit {duplicate}", exact=True)).to_be_visible()
             button(page, f"Edit {duplicate}").click()
@@ -185,7 +193,8 @@ class BrowserSmoke(unittest.TestCase):
             sync_playwright() as p,
         ):
             browser = p.chromium.launch(executable_path=os.environ.get("CHROME_BIN"))
-            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            context = browser.new_context(viewport={"width": 1440, "height": 1000})
+            page = context.new_page()
             page.set_default_timeout(8000)
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
@@ -208,10 +217,27 @@ class BrowserSmoke(unittest.TestCase):
             matrix = page.locator(".matrix-inspection")
             expect(matrix.get_by_role("heading", name="reference")).to_be_visible()
             expect(matrix.get_by_role("heading", name="candidate")).to_be_visible()
+            page.get_by_label("Disagreements only").check()
+            expect(button(page, "prime · Trial 1")).to_have_count(0)
+            expect(button(page, "addition · Trial 1")).to_be_visible()
+            expect(page.locator(".matrix-status.fail").first).to_be_visible()
             page.locator("#report-file").set_input_files({
                 "name": "earlier.report.json", "mimeType": "application/json", "buffer": json.dumps(report).encode(),
             })
             expect(page.get_by_text("Saved report loaded.")).to_be_visible()
+            button(page, "Compare two reports").click()
+            editor = page.locator("#editor")
+            editor.get_by_label("Baseline report").set_input_files({
+                "name": "baseline.json", "mimeType": "application/json", "buffer": json.dumps(report).encode(),
+            })
+            regressed = json.loads(json.dumps(report))
+            regressed["models"][0]["cases"][0].update(status="fail", score=0)
+            editor.get_by_label("Candidate report").set_input_files({
+                "name": "candidate.json", "mimeType": "application/json", "buffer": json.dumps(regressed).encode(),
+            })
+            button(page, "Compare reports").click()
+            expect(page.get_by_text("1 regression", exact=True)).to_be_visible()
+            button(page, "Close comparison").click()
 
             button(page, "Builder").click()
             button(page, "Question list Independent prompts").click()
@@ -248,7 +274,9 @@ class BrowserSmoke(unittest.TestCase):
             button(page, "Remove model candidate").click()
             button(page, "+ Add model").click()
             editor.get_by_label("Model alias").fill("local-fixture")
-            editor.get_by_label("Provider", exact=True).select_option("openai-compatible")
+            editor.get_by_label("Provider preset").select_option(label="Ollama")
+            expect(editor.get_by_label("Provider", exact=True)).to_have_value("openai-compatible")
+            expect(editor.get_by_label("API base URL")).to_have_value("http://localhost:11434/v1")
             editor.get_by_label("Provider model name").fill("target")
             editor.get_by_label("API base URL").fill(model_url + "/v1")
             editor.get_by_label("API key", exact=True).fill("local-test-key")
@@ -257,8 +285,17 @@ class BrowserSmoke(unittest.TestCase):
             button(page, "Save changes").click()
             expect(editor).not_to_be_visible()
             assert "local-test-key" not in page.evaluate("localStorage.getItem('benchbuilder.draft.v1') || ''")
+            profile_page = context.new_page()
+            profile_page.goto(base)
+            button(profile_page, "Edit model local-fixture").click()
+            expect(profile_page.get_by_label("API base URL")).to_have_value(model_url + "/v1")
+            expect(profile_page.get_by_label("API key", exact=True)).to_have_value("")
+            profile_page.close()
             button(page, "Run benchmark").click()
             expect(page.get_by_role("heading", name="local-fixture case results")).to_be_visible()
+            with page.expect_download() as download:
+                page.get_by_role("link", name="Download JSON").click()
+            pending = download.value.path().read_bytes()
             page.get_by_text("case-2 · explanation · Trial 1 ·", exact=False).click()
             page.get_by_label("Manual score").fill("1")
             page.get_by_label("Review note").fill("The explanation is correct.")
@@ -271,6 +308,32 @@ class BrowserSmoke(unittest.TestCase):
             report_text = download.value.path().read_text()
             assert "local-test-key" not in report_text
             assert json.loads(report_text)["models"][0]["metrics"]["usage"]["target"]["input_tokens"] == 21
+
+            saved = json.loads(pending)
+            second_model = json.loads(report_text)["models"][0]
+            second_model["id"] = "second-model"
+            saved["models"].append(second_model)
+            page.locator("#report-file").set_input_files({
+                "name": "pending.report.json", "mimeType": "application/json", "buffer": json.dumps(saved).encode(),
+            })
+            page.get_by_label("Disagreements only").check()
+            button(page, "case-2 · Trial 1").click()
+            button(page, "Review pending (1)").click()
+            queue = page.get_by_role("dialog", name="Human review queue")
+            queue.get_by_label("Hide model aliases").check()
+            expect(queue.get_by_role("heading", name="case-2 · Trial 1", exact=True)).to_be_visible()
+            queue.get_by_label("Queue review note").fill("Scored after reopening the report.")
+            queue.get_by_role("button", name="Pass (1)", exact=True).focus()
+            page.keyboard.press("1")
+            expect(queue.get_by_text("0 pending ratings", exact=True)).to_be_visible()
+            button(page, "Close queue").click()
+            expect(page.get_by_label("Disagreements only")).to_be_checked()
+            expect(page.locator(".matrix-inspection").get_by_role("heading", name="case-2 · Trial 1", exact=True)).to_be_visible()
+            expect(button(page, "case-2 · Trial 1")).to_have_count(0)
+            with page.expect_download() as download:
+                button(page, "Download JSON").click()
+            revised = json.loads(download.value.path().read_bytes())
+            assert revised["models"][0]["cases"][1]["grades"][0]["note"] == "Scored after reopening the report."
 
             request = page.request
             payload = {"benchmark": {

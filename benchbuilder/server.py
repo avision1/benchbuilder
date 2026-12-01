@@ -12,11 +12,13 @@ from importlib.resources import files
 
 from .library import csv_report, demo, questions_from_csv, template
 from .providers import PROVIDERS, Model, ProviderError, validate_model
+from .report_diff import diff_reports
 from .runner import apply_reviews, prepare, run
 from .schema import KINDS, METHODS, ValidationError, compile_benchmark, obj, require, strict_json, summarize_requirements
 from .scoring import METRICS
 
 MAX_BODY = 8 * 1024 * 1024
+MAX_REPORT_BODY = 65 * 1024 * 1024
 ROUTE = re.compile(r"/v1/runs/([a-f0-9]{24})(/report(?:\.csv)?|/reviews)?\Z")
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 
@@ -30,15 +32,26 @@ class Job:
         self.report = None
 
     def start(self, plan):
+        benchmark, _, targets, _, options = plan
+        per_model = len(benchmark["cases"]) * options.get("repetitions", 1)
+        models = {target.config["id"]: {"id": target.config["id"], "completed": 0, "total": per_model,
+                                       "passed": 0, "failed": 0, "errors": 0, "pending_review": 0, "cancelled": 0}
+                  for target in targets}
+        self.state.update(total=per_model * len(models), models=list(models.values()))
+
         def worker():
-            def progress(completed, total):
+            def on_trial(alias, status):
+                counter = {"pass": "passed", "fail": "failed", "error": "errors",
+                           "review": "pending_review", "cancelled": "cancelled"}[status]
                 with self.lock:
-                    self.state.update(completed=completed, total=total)
+                    self.state["completed"] += 1
+                    models[alias]["completed"] += 1
+                    models[alias][counter] += 1
 
             with self.lock:
                 self.state["status"] = "running"
             try:
-                report = run(plan, self.cancelled, progress)
+                report = run(plan, self.cancelled, on_trial=on_trial)
                 with self.lock:
                     self.report = report
                     self.state["status"] = "cancelled" if any(
@@ -104,12 +117,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def body(self):
+    def body(self, limit=MAX_BODY):
         length = self.headers.get("Content-Length", "")
         if not length.isascii() or not length.isdecimal() or len(length) > 10:
             raise HttpError(411, "A valid Content-Length is required")
-        if not 0 < int(length) <= MAX_BODY:
-            raise HttpError(413, "Expected a JSON request body of at most 8 MiB")
+        if not 0 < int(length) <= limit:
+            raise HttpError(413, f"Expected a JSON request body of at most {limit // (1024 * 1024)} MiB")
         if self.headers.get_content_type() != "application/json":
             raise HttpError(415, "Content-Type must be application/json")
         return strict_json(self.rfile.read(int(length)))
@@ -178,6 +191,18 @@ class Handler(BaseHTTPRequestHandler):
             except ProviderError as exc:
                 raise HttpError(502, str(exc)) from None
             return self.respond(200, {"ok": True, "latency_ms": reply.latency_ms})
+        if method == "POST" and path in ("/v1/reports/reviews", "/v1/reports/diff"):
+            payload = self.body(MAX_REPORT_BODY)
+            try:
+                if path.endswith("/reviews"):
+                    obj(payload, "reviews", "report ratings", ["report", "ratings"])
+                    result = apply_reviews(payload["report"], payload["ratings"])
+                else:
+                    obj(payload, "diff", "baseline candidate", ["baseline", "candidate"])
+                    result = diff_reports(payload["baseline"], payload["candidate"])
+            except (KeyError, TypeError, AttributeError, IndexError, OverflowError):
+                raise HttpError(422, "The supplied report has an invalid structure") from None
+            return self.respond(200, result)
         if method == "POST" and path == "/v1/runs":
             job = self.server.jobs.create(prepare(self.body()))
             if job is None:

@@ -9,8 +9,10 @@ import unicodedata
 from .providers import ProviderError
 from .schema import strict_json
 
-NUMBER = re.compile(r"(?<![\w.])[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?![\w.])")
-CHOICE = re.compile(r"\s*(?:(?:ANSWER|CHOICE)\s*:\s*)?(?:\(([A-Z])\)|([A-Z])(?=$|[.)\s]))")
+NUMBER = re.compile(r"(?<![\w.])[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?!\w|\.\d)")
+EXPLICIT_CHOICE = re.compile(r"\s*(?:ANSWER|CHOICE)\s*:\s*(?:\(([A-Z])\)|([A-Z])(?=$|[.)\s]))")
+LEADING_CHOICE = re.compile(r"\s*(?:\(([A-Z])\)|([A-Z])(?=[.)]|[^\S\n]*(?:\n|$)))")
+WHOLE_CHOICE = re.compile(r"\s*(?:\(([A-Z])\)|([A-Z])[.)]?)\s*")
 
 def normalized(text):
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
@@ -88,15 +90,16 @@ def evaluate(rule, context, chat, review_key):
         return judge_grade(rule, context, chat)
 
     if method == "choice":
-        match = (CHOICE.match(actual.upper()) if rule.get("extract") else
-                 re.fullmatch(r"\s*(?:\(([A-Z])\)|([A-Z])[.)]?)\s*", actual.upper()))
+        text = actual.upper()
+        match = ((EXPLICIT_CHOICE.match(text) or LEADING_CHOICE.match(text)) if rule.get("extract")
+                 else WHOLE_CHOICE.fullmatch(text))
         label = (match[1] or match[2]) if match else None
         correct = label == expected
     elif method == "numeric":
         try:
             if rule.get("extract"):
                 matches = NUMBER.findall(actual)
-                actual = matches[-1] if matches else ""
+                actual = matches[-1].replace(",", "") if matches else ""
             value = float(actual.strip())
             correct = math.isfinite(value) and abs(value - expected) <= rule.get("tolerance", 0)
         except ValueError:

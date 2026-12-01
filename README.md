@@ -55,6 +55,8 @@ A `models.json` file for OpenAI might look like this:
 
 Set `OPENAI_API_KEY` in the process environment for this example. BenchBuilder also supports Anthropic Messages, OpenAI-compatible HTTP endpoints (including local servers that expose Chat Completions), and exact prompt-to-response replay fixtures.
 
+The browser offers endpoint presets for Ollama, LM Studio, OpenRouter, and Gemini. Select a preset, enter the provider's model ID, and provide credentials if the endpoint requires them. [Ollama](https://docs.ollama.com/api/openai-compatibility) · [LM Studio](https://lmstudio.ai/docs/developer/openai-compat) · [OpenRouter](https://openrouter.ai/docs/api_reference/overview) · [Gemini](https://aistudio.google.com/docs/openai)
+
 Use `run request.json` when the file contains both the benchmark and the model configuration. See the [API and file format reference](docs/api.md) for provider settings, generated follow-ups, grading, conditions in scoring formulas, report fields, and request examples.
 
 Compare two runs by model alias, case ID, and repetition. Use `--fail-on-regression` to exit with code 1 when a matched trial loses a pass or receives a lower score.
@@ -68,10 +70,12 @@ python -m benchbuilder diff baseline.report.json results.report.json --fail-on-r
 - **Accuracy** counts passed trials among scored trials. **Pass rate** counts passed trials among all trials. **Coverage** shows the fraction of trials with a score. Errors and pending human ratings are reported separately.
 - **Mean score** averages the scores across evaluated trials. **Weighted score** applies case weights. Both can reflect partial credit.
 - Category reports break out the same quality metrics. Target latency percentiles, token usage by model role, per-case grades, and optional transcripts support debugging.
-- Multi-model runs use the first model as the baseline. Paired comparisons use the same case and repetition when both models returned a score. The **Case × model** matrix opens side-by-side replies and grades for a selected trial.
+- Multi-model runs use the first model as the baseline. Paired comparisons use the same case and repetition when both models returned a score. The **Case × model** matrix opens side-by-side replies and grades for a selected trial. **Disagreements only** shows trials with differing statuses or scores.
 - Score formulas can combine overall and category metrics. For example, `100 * weighted_score if coverage >= 0.9 else 0`. Manual ratings recalculate formulas and comparisons without another model call.
 
-The browser saves the benchmark draft locally for that browser and server origin. Model configuration and keys stay in the current tab. The localhost server keeps up to ten runs in memory. Download JSON reports for later inspection using **Load saved report**. Model keys are omitted from generated reports. Prompts and replies can appear in transcripts or evaluation details, and a remote judge or follow-up model receives the context required for its role.
+The browser saves the benchmark draft and non-secret HTTP model profiles locally for that browser and server origin. Direct model keys and replay fixtures stay in the current tab. The localhost server keeps up to ten runs in memory. Use **Load saved report** to inspect or rate a downloaded report, or **Compare two reports** for regression tracking. The review queue supports optional alias hiding, notes, and quick ratings with `1` (full credit), `P` (half credit), and `0` (no credit).
+
+Model keys are omitted from generated reports. Prompts and replies can appear in transcripts or evaluation details, and a remote judge or follow-up model receives the context required for its role.
 
 ## Development
 

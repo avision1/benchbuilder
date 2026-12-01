@@ -124,6 +124,19 @@ class BenchmarkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "column count"):
             questions_from_csv("prompt,expected\nIncomplete\n", "CSV")
 
+    def test_csv_import_supports_subset_extraction_and_threshold(self):
+        data = questions_from_csv(
+            'prompt,expected,method,extract,threshold\n'
+            'Return a status.,"{""ok"":true}",json_subset,,\n'
+            'Return the amount.,1250,numeric,last_number,\n'
+            'Explain the result.,Check clarity,manual,,0.8\n',
+            "Review imports",
+        )
+        rules = [case["turns"][0]["evaluate"] for case in data["cases"]]
+        self.assertEqual(rules[0]["expected"], {"ok": True})
+        self.assertEqual(rules[1]["extract"], "last_number")
+        self.assertEqual(rules[2]["threshold"], 0.8)
+
     def test_suite_reuses_legacy_case_shapes_and_requires_categories_on_demand(self):
         legacy = {**template("categorized"), "type": "categorized"}
         compile_benchmark(legacy)
@@ -180,8 +193,13 @@ class EvaluatorTests(unittest.TestCase):
             ({"method": "json_subset", "expected": {"items": [{"count": 1}]}},
              '{"items":[{"count":true}]}', "fail"),
             ({"method": "numeric", "expected": 42, "extract": "last_number"}, "After the 10% discount, it is $42.", "pass"),
+            ({"method": "numeric", "expected": 1250.5, "extract": "last_number"}, "Total is $1,250.50.", "pass"),
             ({"method": "numeric", "expected": 42}, "Answer: $42", "fail"),
             ({"method": "choice", "expected": "B", "extract": "prefix"}, "Answer: B. 23", "pass"),
+            ({"method": "choice", "expected": "B", "extract": "prefix"}, "Choice: B because it is correct", "pass"),
+            ({"method": "choice", "expected": "B", "extract": "prefix"}, "B\nHere is why.", "pass"),
+            ({"method": "choice", "expected": "I", "extract": "prefix"}, "I think the answer is B", "fail"),
+            ({"method": "choice", "expected": "A", "extract": "prefix"}, "A banana is yellow", "fail"),
             ({"method": "choice", "expected": "B"}, "Answer: B. 23", "fail"),
         ]
         for rule, answer, status in examples:
@@ -300,6 +318,9 @@ class HttpTests(unittest.TestCase):
                 break
             time.sleep(0.01)
         self.assertEqual(state["status"], "completed")
+        self.assertEqual(state["completed"], sum(model["completed"] for model in state["models"]))
+        self.assertEqual([(model["id"], model["passed"], model["failed"]) for model in state["models"]],
+                         [("reference", 4, 0), ("candidate", 2, 2)])
         code, _, report = self.http("GET", prefix + "/report")
         self.assertEqual(code, 200)
         self.assertEqual(report["models"][0]["metrics"]["accuracy"], 1)
@@ -316,6 +337,26 @@ class HttpTests(unittest.TestCase):
         status, _, result = self.http("POST", "/v1/benchmarks/import-csv", {"name": "Import", "csv": "prompt,expected\nHello?,Hi\n"})
         self.assertEqual(status, 200)
         self.assertEqual(result["cases"][0]["turns"][0]["evaluate"]["expected"], "Hi")
+
+    def test_saved_report_review_and_diff_routes(self):
+        data = template("questions")
+        data["cases"] = [data["cases"][-1]]
+        case = data["cases"][0]
+        before = run(prepare({"benchmark": data,
+                              "models": [replay("reader", {case["turns"][0]["prompt"]: "An explanation."})]}))
+        response, _, after = self.http("POST", "/v1/reports/reviews", {
+            "report": before, "ratings": [{"model": "reader", "case_id": case["id"],
+                                           "repetition": 1, "review_key": "turn-1", "score": 1}],
+        })
+        self.assertEqual(response, 200)
+        self.assertEqual(after["models"][0]["cases"][0]["status"], "pass")
+        response, _, diff = self.http("POST", "/v1/reports/diff", {"baseline": after, "candidate": before})
+        self.assertEqual(response, 200)
+        self.assertEqual(diff["regressions"], 1)
+        response, _, error = self.http("POST", "/v1/reports/diff",
+                                       {"baseline": {"report_version": 1}, "candidate": before})
+        self.assertEqual(response, 422)
+        self.assertIn("invalid structure", error["error"])
 
 
 class CliTests(unittest.TestCase):

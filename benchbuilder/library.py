@@ -44,12 +44,12 @@ def questions_from_csv(source, name, require_categories=False):
 
     reader = csv.DictReader(io.StringIO(source.removeprefix("\ufeff"), newline=""), strict=True)
     required = {"prompt", "expected"}
-    allowed = required | {"id", "category", "method", "choices", "tolerance", "weight"}
+    allowed = required | {"id", "category", "method", "choices", "tolerance", "weight", "extract", "threshold"}
     cases = []
     try:
         headers = reader.fieldnames or []
         if len(headers) != len(set(headers)) or not required.issubset(headers) or set(headers) - allowed:
-            raise ValidationError("CSV requires prompt and expected headers, with optional id, category, method, choices, tolerance, and weight")
+            raise ValidationError("CSV requires prompt and expected headers, with optional id, category, method, choices, tolerance, weight, extract, and threshold")
         for row in reader:
             if None in row or None in row.values():
                 raise ValidationError(f"CSV line {reader.line_num}: column count differs from the header")
@@ -57,16 +57,19 @@ def questions_from_csv(source, name, require_categories=False):
                 raise ValidationError("CSV supports a maximum of 500 cases")
             method = row.get("method", "").strip() or "exact"
             expected = row["expected"]
-            if method not in ("exact", "choice", "contains", "excludes", "numeric", "json", "manual", "judge"):
+            if method not in ("exact", "choice", "contains", "excludes", "numeric", "json", "json_subset", "manual", "judge"):
                 raise ValidationError(f"CSV line {reader.line_num}: unsupported evaluation method")
-            if method in ("numeric", "json"):
+            if method in ("numeric", "json", "json_subset"):
                 expected = strict_json(expected)
             if method in ("manual", "judge"):
                 rule = {"method": method, "rubric": expected}
             else:
                 rule = {"method": method, "expected": expected}
-            if row.get("tolerance", "").strip():
-                rule["tolerance"] = strict_json(row["tolerance"])
+            for key in ("tolerance", "threshold"):
+                if row.get(key, "").strip():
+                    rule[key] = strict_json(row[key])
+            if row.get("extract", "").strip():
+                rule["extract"] = row["extract"].strip()
             turn = {"prompt": row["prompt"], "evaluate": rule}
             if row.get("choices", "").strip():
                 turn["choices"] = strict_json(row["choices"])
